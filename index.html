@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Azure Certificate Utility</title>
+  <link rel="stylesheet" href="style.css" />
+  <!-- node-forge UMD build: defines a global `forge` object. ~275 KB, cached after first load. -->
+  <script src="https://cdn.jsdelivr.net/npm/node-forge@1.3.1/dist/forge.min.js"></script>
+</head>
+<body>
+  <main class="container">
+    <section class="card brand-card">
+      <header class="brand-header">
+        <svg class="brand-icon" viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M32 4 L56 14 V32 C56 46 44 56 32 60 C20 56 8 46 8 32 V14 Z"
+                fill="none" stroke="#1a1a1a" stroke-width="3" stroke-linejoin="round"/>
+          <circle cx="32" cy="28" r="7" fill="none" stroke="#7AC143" stroke-width="3"/>
+          <path d="M28 33 L26 46 L32 42 L38 46 L36 33" fill="none" stroke="#1a1a1a" stroke-width="3" stroke-linejoin="round"/>
+        </svg>
+        <div class="brand-text">
+          <h1>Azure Certificate Utility</h1>
+          <p class="subtitle">Convert a JKS, P12, or PFX keystore to a PFX file</p>
+        </div>
+      </header>
+      <div class="brand-divider"></div>
+      <form id="convert-form">
+        <div class="row">
+          <label for="jks-file">Source keystore</label>
+          <div>
+            <input type="file" id="jks-file" accept=".jks,.keystore,.p12,.pfx" required />
+            <p class="field-hint">Select a .jks, .p12, or .pfx file from your device</p>
+          </div>
+        </div>
+
+        <div class="row">
+          <label for="src-pass">Source password</label>
+          <div class="input-with-toggle">
+            <input type="password" id="src-pass" placeholder="Source store password" required autocomplete="off" />
+            <button type="button" class="toggle-pw" data-target="src-pass" aria-label="Show password">Show</button>
+          </div>
+        </div>
+
+        <div id="entries-section" class="entries-section hidden">
+          <div class="entries-header">
+            <div>
+              <strong>Entries in keystore</strong>
+              <p class="field-hint" id="entries-subtitle">Pick which entries to include in the PFX</p>
+            </div>
+            <div class="entries-actions">
+              <button type="button" class="link-btn" id="select-all">Select all</button>
+              <button type="button" class="link-btn" id="select-none">Select none</button>
+              <button type="button" class="link-btn" id="select-keys">Keys only</button>
+            </div>
+          </div>
+          <div class="entries-table-wrap">
+            <table class="entries-table">
+              <thead>
+                <tr>
+                  <th class="col-check"><input type="checkbox" id="select-toggle" checked /></th>
+                  <th>Alias</th>
+                  <th>Type</th>
+                  <th>Subject</th>
+                  <th>Valid Until</th>
+                </tr>
+              </thead>
+              <tbody id="entries-tbody"></tbody>
+            </table>
+          </div>
+          <p class="field-hint" id="entries-warning"></p>
+        </div>
+
+        <hr />
+
+        <div class="row">
+          <label for="dest-filename">Output PFX filename</label>
+          <input type="text" id="dest-filename" placeholder="mykeystore-dev.pfx" value="output.pfx" required />
+        </div>
+
+        <div class="row">
+          <label for="dest-pass">PFX password</label>
+          <div class="input-with-toggle">
+            <input type="password" id="dest-pass" placeholder="Destination store password" required autocomplete="off" />
+            <button type="button" class="toggle-pw" data-target="dest-pass" aria-label="Show password">Show</button>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button type="submit" id="convert-btn">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3 V15 M6 11 L12 17 L18 11 M5 21 H19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            Convert &amp; Download
+          </button>
+          <button type="reset" id="reset-btn" class="secondary">
+            <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 12 A8 8 0 1 0 7 6 M4 3 V8 H9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            Clear
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <section id="result" class="card result hidden">
+      <h2 id="result-title"></h2>
+      <p id="result-message"></p>
+      <div id="cert-details" class="cert-details"></div>
+      <div id="entry-cards" class="entry-cards"></div>
+    </section>
+
+    <footer>
+      <p class="muted">All processing happens locally in your browser. No data is uploaded.</p>
+    </footer>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
