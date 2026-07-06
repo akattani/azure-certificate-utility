@@ -4,6 +4,8 @@ Browser-based tool that converts a Java KeyStore (`.jks`) **or an existing PKCS#
 
 Runs **entirely in the browser**. The keystore never leaves your machine.
 
+**Live demo:** https://akattani.github.io/azure-certificate-utility/
+
 ## Features
 
 - Accepts `.jks`, `.keystore`, `.p12`, and `.pfx` inputs (auto-detected from the first byte; extension is just convention)
@@ -63,11 +65,9 @@ azure-certificate-utility/
 
 Double-click `index.html`, or serve the folder with any static file server (e.g. VS Code "Live Server" extension).
 
-## Deploy to GitHub Pages
+## Live URL
 
-1. Push this folder to a GitHub repo.
-2. **Settings → Pages → Source:** `Deploy from a branch`, branch `main`, folder `/ (root)`.
-3. Visit `https://<user-or-org>.github.io/<repo-name>/`.
+Hosted on GitHub Pages: **https://akattani.github.io/azure-certificate-utility/**
 
 ## Security
 
