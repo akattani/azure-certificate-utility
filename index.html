@@ -28,23 +28,25 @@
       </header>
       <div class="brand-divider"></div>
       <form id="convert-form">
-        <fieldset class="mode-picker">
-          <legend>Utility mode</legend>
-          <label class="mode-option">
-            <input type="radio" name="utility-mode" value="pfx" checked />
-            <span>
-              <strong>PFX / Certificate Converter</strong>
-              <small>Preserve private-key conversion behavior</small>
-            </span>
-          </label>
-          <label class="mode-option">
-            <input type="radio" name="utility-mode" value="truststore" />
-            <span>
-              <strong>Truststore for AKV Secret</strong>
-              <small>Emit a certificate-only Sun JKS v2 truststore</small>
-            </span>
-          </label>
-        </fieldset>
+        <section class="mode-picker" aria-labelledby="mode-picker-title">
+          <p class="mode-picker-title" id="mode-picker-title">Choose what you want to create</p>
+          <div class="mode-tabs" role="radiogroup" aria-label="Utility mode">
+            <label class="mode-option">
+              <input type="radio" name="utility-mode" value="pfx" checked />
+              <span>
+                <strong>Certificate / PFX</strong>
+                <small>Keep private keys and certificate chains</small>
+              </span>
+            </label>
+            <label class="mode-option">
+              <input type="radio" name="utility-mode" value="truststore" />
+              <span>
+                <strong>Truststore / JKS</strong>
+                <small>Trusted certificates only, for an AKV Secret</small>
+              </span>
+            </label>
+          </div>
+        </section>
 
         <div class="row">
           <label for="jks-file">Source keystore</label>

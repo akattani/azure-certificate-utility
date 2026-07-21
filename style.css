@@ -89,17 +89,11 @@ form {
 }
 
 .mode-picker {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
   margin: 0 0 22px;
-  padding: 0;
-  border: 0;
 }
 
-.mode-picker legend {
-  margin-bottom: 8px;
-  padding: 0;
+.mode-picker-title {
+  margin: 0 0 8px;
   font-size: 13px;
   font-weight: 700;
   color: var(--muted);
@@ -107,41 +101,67 @@ form {
   letter-spacing: 0.04em;
 }
 
-.mode-option {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 12px 14px;
+.mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--panel-2);
+  border-radius: 10px;
+  background: #eef2eb;
+}
+
+.mode-option {
+  position: relative;
+  min-width: 0;
+  margin: 0;
   cursor: pointer;
 }
 
-.mode-option:has(input:checked) {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(122, 193, 67, 0.14);
-  background: #fbfef8;
-}
-
 .mode-option input {
-  margin: 3px 0 0;
-  accent-color: var(--accent-hover);
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
 
-.mode-option span {
+.mode-option > span {
   display: flex;
   flex-direction: column;
+  justify-content: center;
   min-width: 0;
+  min-height: 72px;
+  padding: 12px 16px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--muted);
+  transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease, color 120ms ease;
+}
+
+.mode-option input:checked + span {
+  border-color: #b8d99f;
+  background: var(--panel);
+  box-shadow: 0 1px 3px rgba(31, 68, 14, 0.12);
+  color: var(--text);
+}
+
+.mode-option input:focus-visible + span {
+  outline: 3px solid rgba(122, 193, 67, 0.28);
+  outline-offset: 1px;
+}
+
+.mode-option:hover > span {
+  color: var(--text);
 }
 
 .mode-option strong {
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .mode-option small {
-  margin-top: 2px;
-  color: var(--muted);
+  margin-top: 3px;
+  color: inherit;
   font-size: 12px;
   font-weight: 400;
 }
@@ -531,7 +551,7 @@ footer {
     padding-right: 18px;
   }
 
-  .mode-picker {
+  .mode-tabs {
     grid-template-columns: 1fr;
   }
 
