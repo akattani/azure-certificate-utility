@@ -1,0 +1,13 @@
+{
+  "name": "azure-certificate-utility-tests",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Lightweight tests for the static Azure Certificate Utility",
+  "scripts": {
+    "check": "node --check app.js && node --check jks.js",
+    "test": "npm run check && node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

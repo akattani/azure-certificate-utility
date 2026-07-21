@@ -1,45 +1,127 @@
 # Azure Certificate Utility
 
-Browser-based tool that converts a Java KeyStore (`.jks`) **or an existing PKCS#12 file (`.p12` / `.pfx`)** to PKCS#12 (`.pfx`) — the format Azure Key Vault, App Service, Application Gateway, and API Management accept for certificate uploads.
+A static browser utility with two distinct modes:
 
-Runs **entirely in the browser**. The keystore never leaves your machine.
+- **PFX / Certificate Converter** converts JKS, P12, or PFX input to a multi-entry PFX while preserving the existing key-and-chain behavior.
+- **Truststore for AKV Secret** converts JKS, P12, or PFX input to a true certificate-only Sun JKS v2 truststore suitable for storage as an Azure Key Vault secret.
+
+All processing happens locally in the browser. There is no upload and no build step.
 
 **Live demo:** https://akattani.github.io/azure-certificate-utility/
 
-## Features
+## Truststore for AKV Secret
 
-- Accepts `.jks`, `.keystore`, `.p12`, and `.pfx` inputs (auto-detected from the first byte; extension is just convention)
-- Pick a file and the entries are listed automatically — for JKS no password is needed to inspect; for P12 / PFX the source password is required (the bag tree is encrypted)
-- Tick the entries you want to include (all selected by default), then convert
-- Produces a **single multi-entry `.pfx`** containing every selected entry — both `PrivateKeyEntry` (key + chain) and `TrustedCertEntry` (cert-only) bags
-- **Auto-assembles certificate chains** by walking issuer → subject across every alias in the source, so leaf-only `PrivateKeyEntry` aliases pick up their intermediate / root from separate `TrustedCertEntry` aliases
-- Each entry keeps its **original alias** as the PKCS#12 `friendlyName`, and a unique `localKeyId` (SHA-1 of the leaf cert DER) pairs each key with its leaf cert inside the PFX
-- Per-entry result cards show subject, issuer, validity, SHA-256 fingerprint, key type/size, and the assembled chain
-- Show / hide toggle on password fields
-- Quick-select buttons: **Select all**, **Select none**, **Keys only**
+The truststore workflow never writes private-key bytes:
 
-## How it works
+1. Choose **Truststore for AKV Secret**.
+2. Select a `.jks`, `.keystore`, `.p12`, or `.pfx` source and enter its password.
+3. Review the certificate-level selections:
+   - Every `TrustedCertEntry` certificate is selected by default.
+   - For every `PrivateKeyEntry`, only the leaf certificate is selected by default and is clearly labeled **leaf pinning**.
+   - Each additional chain member is exposed as an explicit, opt-in
+     **intermediate** or **root** trust-anchor row.
+4. Enter the destination password and download the JKS.
 
-1. **Pick a `.jks`, `.p12`, or `.pfx` file.** The format is sniffed from the first byte. JKS is parsed in-browser via a built-in Sun JavaKeyStore parser; P12 / PFX is parsed via `forge.pkcs12.pkcs12FromAsn1` (which also verifies the MAC).
-2. **Enter the source password and the destination PFX password.** The source password decrypts JKS `PrivateKeyEntry` bags (Sun Key Protector / PBE-SHA1) or unlocks the entire P12 / PFX bag tree.
-3. **Click Convert & Download.** A single PFX is built and downloaded:
-   - One `PKCS8ShroudedKeyBag` per private key, individually PBE-3DES protected with the destination password.
-   - One `CertBag` per certificate (leaf + chain certs + standalone trusted certs).
-   - HMAC-SHA1 MAC over the AuthenticatedSafe, keyed via PKCS#12 PBE.
-4. **Verify the output:**
-   ```bash
-   keytool -list -v -keystore output.pfx -storetype PKCS12 -storepass <pfx-password>
-   ```
+Leaf pinning trusts that exact leaf certificate. A leaf rotation therefore requires rebuilding and replacing the truststore.
 
-## Equivalent keytool command (per alias)
+The destination password **must exactly equal the connector `truststoreFilePassword`**.
 
-For a single alias, the in-browser conversion is equivalent to:
+### Deterministic JKS output
+
+`jks.js` is a standalone browser-compatible JKS module. It writes:
+
+- Magic `0xFEEDFEED`
+- Version `2`
+- Tag `2` (`TrustedCertEntry`) records only
+- Aliases sorted by Java/UTF-16 string order
+- Timestamp int64 value `0`
+- Certificate type `X.509`
+- Original certificate DER bytes
+- Integrity trailer `SHA-1(UTF-16BE(password) + "Mighty Aphrodite" + body)`
+
+Aliases use deterministic role suffixes (`-leaf`, `-intermediate-1`, `-root-2`, and so on). Alias collisions use deterministic numeric suffixes. Selected certificates are deduplicated by SHA-256 before writing; when the same certificate is selected under more than one alias, the lexicographically smallest requested alias wins.
+
+The same selected certificate bytes, requested aliases, and password produce byte-identical output.
+
+### Size checks
+
+After generation, the UI reports:
+
+- SHA-256 of the raw JKS bytes
+- Final entry count
+- Raw JKS size
+- Projected Azure CLI base64 secret-value size
+
+The projection matches Python `base64.encodebytes`, which Azure CLI uses for `--encoding base64`: 76 base64 characters per line plus an LF line break. The UI warns at 16 KiB raw and blocks the download when the projected encoded value reaches or exceeds 25 KiB.
+
+Upload the downloaded file with:
 
 ```bash
-keytool -importkeystore \
-  -srckeystore <keystore.jks> -srcstoretype JKS -srcstorepass <jks-password> \
-  -destkeystore <output.pfx>  -deststoretype PKCS12 -deststorepass <pfx-password> \
-  -srcalias <alias> -destalias <alias>
+az keyvault secret set --vault-name <vault> --name <secret> --file truststore.jks --encoding base64 --content-type application/x-java-keystore
 ```
 
-For a multi-entry JKS, the equivalent of "one PFX containing every alias" is to repeat `-importkeystore` from `output.pfx` itself for each remaining alias — the utility does this in one shot.
+Verify the generated truststore locally:
+
+```bash
+keytool -list -v -keystore truststore.jks -storetype JKS -storepass '<truststoreFilePassword>'
+```
+
+## PFX / Certificate Converter
+
+The original converter behavior remains available as the default mode:
+
+- Auto-detects JKS versus PKCS#12 bytes.
+- Lists source aliases; key entries remain selected by default.
+- Converts selected `PrivateKeyEntry` values to encrypted key bags with their assembled chains.
+- Converts selected `TrustedCertEntry` values to certificate bags.
+- Preserves source aliases as PKCS#12 `friendlyName` values.
+- Uses SHA-1 of each leaf DER as its `localKeyId`.
+- Builds one PFX with HMAC-SHA1 integrity and PBE-3DES-protected private-key bags.
+
+Verify converter output with:
+
+```bash
+keytool -list -v -keystore output.pfx -storetype PKCS12 -storepass '<pfx-password>'
+```
+
+## Input validation and security
+
+- JKS parsing supports Java modified UTF-8, including NUL and UTF-16 surrogate code units.
+- Every JKS export verifies its integrity trailer against the supplied source password before output is written.
+- P12/PFX parsing verifies the PKCS#12 MAC through node-forge.
+- node-forge `1.3.1` is vendored at `vendor/forge.min.js`; the app makes no CDN request.
+- A restrictive Content Security Policy allows only local scripts and styles and disables network connections.
+- Passwords and certificate material remain in browser memory and are not logged.
+
+## Run locally
+
+Serve the directory from localhost so Web Crypto is available in a secure context:
+
+```bash
+python3 -m http.server 8000
+```
+
+Then open `http://localhost:8000`.
+
+Runtime remains plain HTML, CSS, and JavaScript with no build step.
+
+## Tests
+
+The tests use Node's built-in test runner and synthetic X.509 certificates. No development dependencies are installed.
+
+```bash
+npm test
+```
+
+Coverage includes format sniffing, synthetic PKCS#12 alias preservation, explicit
+leaf/intermediate/root selection defaults, modified UTF-8, deterministic output,
+SHA-256 deduplication and alias ordering, JKS integrity rejection,
+certificate-only tag records, absence of private-key bytes, size projection,
+and a Java `keytool` cross-check when `keytool` is installed.
+
+## Limitations
+
+- JCEKS, BKS, and other non-JKS keystore variants are not supported.
+- P12/PFX source inspection requires its password because the bag tree must be decrypted.
+- Truststore output contains certificates only and cannot be used as a client-identity keystore.
+- Chain discovery follows issuer/subject distinguished names and stops at a self-signed root, a missing issuer, a loop, or 16 certificates.

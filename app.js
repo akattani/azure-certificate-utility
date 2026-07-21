@@ -1,9 +1,9 @@
 /*
- * Azure Certificate Utility — JKS / P12 / PFX -> PFX (PKCS#12) Converter.
- * Runs 100% in the browser. node-forge handles X.509 / RSA-EC / PKCS#12
- * primitives; JKS parsing and the multi-entry PKCS#12 builder are inline.
- * The input is auto-detected from the first byte: 0xFE = JKS, 0x30 = P12/PFX
- * (both share PKCS#12 bytes; the extension is just convention).
+ * Azure Certificate Utility.
+ *
+ * Mode 1 preserves the existing JKS / P12 / PFX -> PFX converter.
+ * Mode 2 emits a deterministic, certificate-only Sun JKS v2 truststore for
+ * storage as a base64-encoded Azure Key Vault secret.
  */
 (function () {
   "use strict";
@@ -18,9 +18,22 @@
     entriesSection: $("entries-section"), tbody: $("entries-tbody"),
     subtitle: $("entries-subtitle"), warning: $("entries-warning"),
     selToggle: $("select-toggle"),
-    selAll: $("select-all"), selNone: $("select-none"), selKeys: $("select-keys")
+    selAll: $("select-all"), selNone: $("select-none"), selKeys: $("select-keys"),
+    appSubtitle: $("app-subtitle"), sourceHint: $("source-hint"),
+    destFilenameLabel: $("dest-filename-label"), destPassLabel: $("dest-pass-label"),
+    destPassHint: $("dest-pass-hint"), truststoreNote: $("truststore-note"),
+    cliHelp: $("cli-help"), convertBtnLabel: $("convert-btn-label")
   };
-  var parsedKs = null; // populated by inspectFile(), consumed by convert()
+  var parsedKs = null; // populated by inspectFile(), consumed by conversion
+  var sourceBytes = null;
+  var sourceFormat = null;
+  var truststoreCandidates = [];
+  var suggestedFilename = "output.pfx";
+
+  function currentMode() {
+    var selected = document.querySelector('input[name="utility-mode"]:checked');
+    return selected ? selected.value : "pfx";
+  }
 
   // ---------------- Password show/hide ----------------
   function setPwToggle(btn, show) {
@@ -42,11 +55,12 @@
 
   // ---------------- Generic helpers ----------------
   function showResult(kind, title, message) {
-    byId.result.classList.remove("hidden", "success", "error");
+    byId.result.classList.remove("hidden", "success", "warning", "error");
     byId.result.classList.add(kind);
     byId.title.textContent = title;
     byId.msg.textContent = message || "";
     byId.certDetails.innerHTML = "";
+    byId.cards.innerHTML = "";
   }
   function readFileAsArrayBuffer(file) {
     return new Promise(function (resolve, reject) {
@@ -68,8 +82,11 @@
     if (!attrs || !attrs.length) return "(not set)";
     return attrs.map(function (a) { return (a.shortName || a.name || a.type) + "=" + a.value; }).join(", ");
   }
-  function triggerDownload(filename, byteString) {
-    var blob = new Blob([forge.util.binary.raw.decode(byteString)], { type: "application/x-pkcs12" });
+  function triggerDownload(filename, data, contentType) {
+    var bytes = typeof data === "string"
+      ? forge.util.binary.raw.decode(data)
+      : new Uint8Array(data);
+    var blob = new Blob([bytes], { type: contentType });
     var url = URL.createObjectURL(blob);
     var a = document.createElement("a");
     a.href = url; a.download = filename;
@@ -84,43 +101,32 @@
     return forge.util.binary.raw.decode(md.digest().getBytes());
   }
 
-  // ---------------- JKS parser (Sun JavaKeyStore format) ----------------
-  // Magic 0xFEEDFEED, version 1|2, then [tag, alias UTF, creation int64, ...].
-  // Tag 1 = PrivateKeyEntry: encryptedKey blob (Sun PBE-SHA1) + cert chain.
-  // Tag 2 = TrustedCertEntry: single cert.
-  function parseJks(uint8) {
-    var off = 0;
-    function u16() { var v = (uint8[off] << 8) | uint8[off + 1]; off += 2; return v >>> 0; }
-    function u32() {
-      var v = uint8[off] * 0x1000000 + ((uint8[off + 1] << 16) | (uint8[off + 2] << 8) | uint8[off + 3]);
-      off += 4; return v >>> 0;
-    }
-    function bytes(n) { var out = uint8.subarray(off, off + n); off += n; return out; }
-    function utf()    { var n = u16(); return new TextDecoder("utf-8").decode(bytes(n)); }
-
-    if (u32() !== 0xFEEDFEED) throw new Error("Not a JKS file (bad magic). PKCS#12 / JCEKS keystores are not supported.");
-    var version = u32();
-    if (version !== 1 && version !== 2) throw new Error("Unsupported JKS version: " + version);
-    var entryCount = u32(), entries = {};
-    for (var i = 0; i < entryCount; i++) {
-      var tag = u32(), alias = utf();
-      off += 8; // skip int64 creation date
-      if (tag === 1) {
-        var encryptedKey = bytes(u32()).slice();
-        var chainLen = u32(), chain = [];
-        for (var c = 0; c < chainLen; c++) {
-          if (version === 2) utf();
-          chain.push(bytes(u32()).slice());
-        }
-        entries[alias] = { type: "PrivateKeyEntry", encryptedKey: encryptedKey, certsDer: chain };
-      } else if (tag === 2) {
-        if (version === 2) utf();
-        entries[alias] = { type: "TrustedCertEntry", certsDer: [bytes(u32()).slice()] };
-      } else {
-        throw new Error("Unknown JKS entry tag: " + tag);
+  // Adapt the standalone JKS module's array model to the converter's existing
+  // alias-keyed model. Inspection may run without a password so aliases can be
+  // shown, but every export verifies integrity with the supplied password.
+  async function parseJks(uint8, password, verifyIntegrity) {
+    var options = verifyIntegrity
+      ? { password: password, verifyIntegrity: true }
+      : {};
+    var parsed = await Jks.parse(uint8, options);
+    var entries = {};
+    parsed.entries.forEach(function (entry) {
+      if (entries[entry.alias]) {
+        throw new Error('Duplicate JKS alias: "' + entry.alias + '"');
       }
-    }
-    return { version: version, entries: entries };
+      entries[entry.alias] = {
+        type: entry.type,
+        encryptedKey: entry.encryptedKey,
+        certsDer: entry.certificates.map(function (certificate) {
+          return certificate.der;
+        })
+      };
+    });
+    return {
+      version: parsed.version,
+      entries: entries,
+      integrityVerified: parsed.integrityVerified
+    };
   }
 
   // ---------------- PKCS#12 parser (.p12 / .pfx input) ----------------
@@ -266,30 +272,57 @@
   function derToForgeCert(der) {
     return forge.pki.certificateFromAsn1(forge.asn1.fromDer(forge.util.createBuffer(u8s(der))));
   }
+  function forgeCertToDer(cert) {
+    return forge.util.binary.raw.decode(
+      forge.asn1.toDer(forge.pki.certificateToAsn1(cert)).getBytes()
+    );
+  }
   // Walk issuer -> subject from `leafCert` across all known certs in the JKS.
   // Stops at self-signed root, missing issuer, loop, or 16 hops.
-  function assembleChain(leafCert, leafCertsForge, allEntries) {
+  function assembleChain(leafCert, leafCertsForge, allEntries, leafCertsDer) {
     var pool = {};
-    function add(cert, src) {
+    function add(cert, src, der) {
       var k = dnKey(cert.subject.attributes);
-      if (!pool[k]) pool[k] = { cert: cert, sourceAlias: src };
+      if (!pool[k]) {
+        pool[k] = {
+          cert: cert,
+          der: der || forgeCertToDer(cert),
+          sourceAlias: src
+        };
+      }
     }
-    leafCertsForge.forEach(function (c, i) { add(c, i === 0 ? "(leaf)" : "(bundled)"); });
+    leafCertsForge.forEach(function (c, i) {
+      add(
+        c,
+        i === 0 ? "(leaf)" : "(bundled)",
+        leafCertsDer && leafCertsDer[i]
+      );
+    });
     Object.keys(allEntries).forEach(function (alias) {
       var e = allEntries[alias];
       if (e.type !== "TrustedCertEntry") return;
-      try { add(e._leafCert || derToForgeCert(e.certsDer[0]), alias); } catch (_) {}
+      try {
+        add(e._leafCert || derToForgeCert(e.certsDer[0]), alias, e.certsDer[0]);
+      } catch (_) {}
     });
-    var chain = [leafCert], used = [], seen = {};
+    var chain = [leafCert];
+    var ders = [
+      leafCertsDer && leafCertsDer[0]
+        ? leafCertsDer[0]
+        : forgeCertToDer(leafCert)
+    ];
+    var used = [], seen = {};
     seen[dnKey(leafCert.subject.attributes)] = true;
     var cur = leafCert;
     for (var step = 0; step < 16; step++) {
       var subjK = dnKey(cur.subject.attributes), issK = dnKey(cur.issuer.attributes);
       if (issK === subjK || !pool[issK] || seen[issK]) break;
-      chain.push(pool[issK].cert); used.push(pool[issK].sourceAlias);
+      chain.push(pool[issK].cert);
+      ders.push(pool[issK].der);
+      used.push(pool[issK].sourceAlias);
       seen[issK] = true; cur = pool[issK].cert;
     }
-    return { chain: chain, usedAliases: used };
+    return { chain: chain, ders: ders, usedAliases: used };
   }
 
   // ---------------- Multi-key PKCS#12 builder (RFC 7292) ----------------
@@ -380,6 +413,20 @@
     tr.dataset.alias = alias;
     return tr;
   }
+  function truststoreEntryRow(candidate, idx) {
+    var tr = document.createElement("tr");
+    var typeClass = candidate.role === "leaf" ? "type-key" : "type-cert";
+    tr.innerHTML =
+      '<td class="col-check"><input type="checkbox" data-candidate-idx="' + idx + '" ' +
+      (candidate.defaultSelected ? "checked" : "") + ' /></td>' +
+      '<td></td><td class="' + typeClass + '"></td><td></td><td></td>';
+    tr.children[1].textContent = candidate.requestedAlias;
+    tr.children[2].textContent = candidate.label;
+    tr.children[3].textContent = candidate.subject;
+    tr.children[4].textContent = candidate.validUntil;
+    tr.dataset.candidateIdx = String(idx);
+    return tr;
+  }
   function entryCard(r) {
     var card = document.createElement("div");
     card.className = "entry-card";
@@ -392,68 +439,236 @@
     return card;
   }
 
+  function certDisplay(cert) {
+    return {
+      subject: formatDN(cert.subject.attributes),
+      issuer: formatDN(cert.issuer.attributes),
+      validFrom: cert.validity.notBefore.toISOString().substring(0, 10),
+      validUntil: cert.validity.notAfter.toISOString().substring(0, 10),
+      serial: cert.serialNumber
+    };
+  }
+
+  function makeTruststoreCandidate(sourceAlias, requestedAlias, role, label, cert, der, defaultSelected, sequence) {
+    var display = certDisplay(cert);
+    return {
+      id: sourceAlias + "|" + role + "|" + sequence,
+      sourceAlias: sourceAlias,
+      requestedAlias: requestedAlias,
+      role: role,
+      label: label,
+      certificate: der,
+      cert: cert,
+      subject: display.subject,
+      issuer: display.issuer,
+      validFrom: display.validFrom,
+      validUntil: display.validUntil,
+      serial: display.serial,
+      defaultSelected: defaultSelected
+    };
+  }
+
+  function buildTruststoreCandidates(entries) {
+    var candidates = [];
+    Object.keys(entries).sort().forEach(function (alias) {
+      var entry = entries[alias];
+      if (!entry.certsDer || !entry.certsDer.length) return;
+
+      if (entry.type === "TrustedCertEntry") {
+        try {
+          var trustedCert = entry._leafCert || derToForgeCert(entry.certsDer[0]);
+          candidates.push(makeTruststoreCandidate(
+            alias,
+            alias,
+            "trusted",
+            "TrustedCertEntry (trust anchor)",
+            trustedCert,
+            entry.certsDer[0],
+            true,
+            0
+          ));
+        } catch (error) {
+          console.warn('Cannot expose trusted certificate "' + alias + '":', error);
+        }
+        return;
+      }
+
+      try {
+        var bundled = entry.certsDer.map(derToForgeCert);
+        var assembled = assembleChain(bundled[0], bundled, entries, entry.certsDer);
+        assembled.chain.forEach(function (cert, chainIndex) {
+          var isLeaf = chainIndex === 0;
+          var isRoot = !isLeaf &&
+            dnKey(cert.subject.attributes) === dnKey(cert.issuer.attributes);
+          var role = isLeaf ? "leaf" : (isRoot ? "root" : "intermediate");
+          var requestedAlias = isLeaf
+            ? alias + "-leaf"
+            : alias + "-" + role + "-" + chainIndex;
+          candidates.push(makeTruststoreCandidate(
+            alias,
+            requestedAlias,
+            role,
+            isLeaf
+              ? "PrivateKeyEntry leaf (leaf pinning)"
+              : isRoot
+                ? "PrivateKeyEntry root (opt-in trust anchor)"
+                : "PrivateKeyEntry intermediate (opt-in trust anchor)",
+            cert,
+            assembled.ders[chainIndex],
+            isLeaf,
+            chainIndex
+          ));
+        });
+      } catch (error) {
+        console.warn('Cannot expose certificate chain for "' + alias + '":', error);
+      }
+    });
+    return candidates;
+  }
+
   // ---------------- Inspect (file picked) ----------------
-  function clearEntries() {
+  function clearEntries(keepSource) {
     parsedKs = null;
+    truststoreCandidates = [];
+    if (!keepSource) {
+      sourceBytes = null;
+      sourceFormat = null;
+    }
     byId.tbody.innerHTML = "";
     byId.entriesSection.classList.add("hidden");
     byId.warning.textContent = ""; byId.warning.classList.remove("error");
   }
   function warnEntries(msg) {
+    byId.entriesSection.classList.remove("hidden");
     byId.warning.classList.add("error"); byId.warning.textContent = msg;
   }
-  // Sniff first byte: 0xFE = JKS magic, 0x30 = ASN.1 SEQUENCE = PKCS#12.
+  // Sniff file bytes: FE ED FE ED is JKS; 0x30 starts a PKCS#12 ASN.1 sequence.
   function detectFormat(uint8) {
-    if (uint8.length >= 4 && uint8[0] === 0xFE && uint8[1] === 0xED) return "jks";
+    if (
+      uint8.length >= 4 &&
+      uint8[0] === 0xFE &&
+      uint8[1] === 0xED &&
+      uint8[2] === 0xFE &&
+      uint8[3] === 0xED
+    ) return "jks";
     if (uint8.length >= 1 && uint8[0] === 0x30) return "p12";
     return "unknown";
   }
+
+  function cacheParsedCertificates() {
+    Object.keys(parsedKs.entries).forEach(function (alias) {
+      var entry = parsedKs.entries[alias];
+      if (!entry.certsDer || !entry.certsDer.length) return;
+      try { entry._leafCert = entry._leafCert || derToForgeCert(entry.certsDer[0]); }
+      catch (_) {}
+    });
+  }
+
+  function renderPfxEntries() {
+    var aliases = Object.keys(parsedKs.entries);
+    var keyCount = 0, certCount = 0, frag = document.createDocumentFragment();
+    aliases.forEach(function (alias, idx) {
+      var entry = parsedKs.entries[alias], isKey = entry.type === "PrivateKeyEntry";
+      if (isKey) keyCount++; else certCount++;
+      var subject = "(unparsed)", validUntil = "—";
+      if (entry._leafCert) {
+        subject = formatDN(entry._leafCert.subject.attributes);
+        validUntil = entry._leafCert.validity.notAfter.toISOString().substring(0, 10);
+      }
+      frag.appendChild(entryRow(
+        alias,
+        isKey ? "PrivateKey" : "TrustedCert",
+        subject,
+        validUntil,
+        isKey,
+        idx
+      ));
+    });
+    byId.tbody.appendChild(frag);
+    byId.subtitle.textContent =
+      aliases.length + " entries found — " + keyCount + " key, " + certCount +
+      " trusted cert. Tick the ones to include in the output PFX.";
+  }
+
+  function renderTruststoreEntries() {
+    truststoreCandidates = buildTruststoreCandidates(parsedKs.entries);
+    var frag = document.createDocumentFragment();
+    truststoreCandidates.forEach(function (candidate, idx) {
+      frag.appendChild(truststoreEntryRow(candidate, idx));
+    });
+    byId.tbody.appendChild(frag);
+
+    var trustedCount = truststoreCandidates.filter(function (candidate) {
+      return candidate.role === "trusted";
+    }).length;
+    var leafCount = truststoreCandidates.filter(function (candidate) {
+      return candidate.role === "leaf";
+    }).length;
+    var intermediateCount = truststoreCandidates.filter(function (candidate) {
+      return candidate.role === "intermediate";
+    }).length;
+    var rootCount = truststoreCandidates.filter(function (candidate) {
+      return candidate.role === "root";
+    }).length;
+    byId.subtitle.textContent =
+      truststoreCandidates.length + " certificates exposed — " +
+      trustedCount + " trusted, " + leafCount + " private-entry leaf, " +
+      intermediateCount + " intermediate, " + rootCount + " root. " +
+      "Trusted certificates and leaf pinning are selected by default; " +
+      "intermediate/root trust anchors are opt-in.";
+    if (sourceFormat === "jks" && !byId.srcPass.value) {
+      byId.subtitle.textContent += " Enter the source password before generation so JKS integrity can be verified.";
+    }
+  }
+
+  function renderEntries() {
+    byId.tbody.innerHTML = "";
+    byId.warning.textContent = "";
+    byId.warning.classList.remove("error");
+    byId.entriesSection.classList.remove("hidden");
+    if (!parsedKs || !Object.keys(parsedKs.entries).length) {
+      byId.subtitle.textContent = "Keystore is empty — nothing to convert.";
+      syncToggle();
+      return;
+    }
+    cacheParsedCertificates();
+    if (currentMode() === "truststore") renderTruststoreEntries();
+    else renderPfxEntries();
+    syncToggle();
+  }
+
   async function inspectFile() {
     if (!byId.file.files || !byId.file.files[0]) { clearEntries(); return; }
-    if (typeof forge === "undefined") { warnEntries("node-forge failed to load. Reload the page."); return; }
+    if (typeof forge === "undefined" || typeof Jks === "undefined") {
+      clearEntries();
+      warnEntries("A local application library failed to load. Reload the page.");
+      return;
+    }
     var bytes;
     try { bytes = new Uint8Array(await readFileAsArrayBuffer(byId.file.files[0])); }
     catch (e) { clearEntries(); warnEntries("Failed to read file."); return; }
 
     var fmt = detectFormat(bytes);
     if (fmt === "unknown") { clearEntries(); warnEntries("Unrecognized file format. Expected JKS, P12, or PFX."); return; }
+    sourceBytes = bytes;
+    sourceFormat = fmt;
     if (fmt === "p12" && !byId.srcPass.value) {
-      clearEntries();
+      clearEntries(true);
       byId.entriesSection.classList.remove("hidden");
       byId.subtitle.textContent = "P12 / PFX detected — enter the source password to list entries.";
       return;
     }
     try {
-      parsedKs = (fmt === "jks") ? parseJks(bytes) : parseP12(bytes, byId.srcPass.value);
+      var verifyJks = fmt === "jks" && !!byId.srcPass.value;
+      parsedKs = fmt === "jks"
+        ? await parseJks(bytes, byId.srcPass.value, verifyJks)
+        : parseP12(bytes, byId.srcPass.value);
     } catch (err) {
-      clearEntries();
+      clearEntries(true);
       warnEntries((err && err.message) || "Failed to parse keystore.");
       return;
     }
-
-    byId.tbody.innerHTML = "";
-    var aliases = Object.keys(parsedKs.entries);
-    byId.entriesSection.classList.remove("hidden");
-    if (!aliases.length) { byId.subtitle.textContent = "Keystore is empty — nothing to convert."; return; }
-
-    // Cache the parsed forge cert on each entry so convert() can skip reparsing.
-    var keyCount = 0, certCount = 0, frag = document.createDocumentFragment();
-    aliases.forEach(function (alias, idx) {
-      var entry = parsedKs.entries[alias], isKey = entry.type === "PrivateKeyEntry";
-      if (isKey) keyCount++; else certCount++;
-      var subject = "(unparsed)", validUntil = "—";
-      try {
-        entry._leafCert = derToForgeCert(entry.certsDer[0]);
-        subject    = formatDN(entry._leafCert.subject.attributes);
-        validUntil = entry._leafCert.validity.notAfter.toISOString().substring(0, 10);
-      } catch (_) {}
-      frag.appendChild(entryRow(alias, isKey ? "PrivateKey" : "TrustedCert", subject, validUntil, isKey, idx));
-    });
-    byId.tbody.appendChild(frag);
-    byId.subtitle.textContent =
-      aliases.length + " entries found — " + keyCount + " key, " + certCount +
-      " trusted cert. Tick the ones to include in the output PFX.";
-    syncToggle();
+    renderEntries();
   }
 
   // ---------------- Selection helpers ----------------
@@ -466,7 +681,14 @@
   }
   function setAll(on)    { rowBoxes().forEach(function (b) { b.checked = !!on; }); syncToggle(); }
   function setKeysOnly() {
-    rowBoxes().forEach(function (b) { b.checked = b.closest("tr").children[2].classList.contains("type-key"); });
+    rowBoxes().forEach(function (box) {
+      if (currentMode() === "truststore") {
+        var idx = Number(box.closest("tr").dataset.candidateIdx);
+        box.checked = !!truststoreCandidates[idx] && truststoreCandidates[idx].defaultSelected;
+      } else {
+        box.checked = box.closest("tr").children[2].classList.contains("type-key");
+      }
+    });
     syncToggle();
   }
 
@@ -505,7 +727,7 @@
       privateKey = forge.pki.privateKeyFromAsn1(forge.asn1.fromDer(forge.util.createBuffer(u8s(keyDer))));
     }
     var bundled    = [leaf].concat(entry.certsDer.slice(1).map(derToForgeCert));
-    var assembled  = assembleChain(leaf, bundled, parsedKs.entries);
+    var assembled  = assembleChain(leaf, bundled, parsedKs.entries, entry.certsDer);
 
     var lkMd = forge.md.sha1.create();
     lkMd.update(u8s(entry.certsDer[0]));
@@ -530,9 +752,14 @@
     };
   }
 
-  async function convert() {
+  function setBusy(busy, label) {
+    byId.convertBtn.disabled = busy;
+    byId.convertBtnLabel.textContent = label;
+  }
+
+  async function convertPfx() {
     if (!byId.file.files || !byId.file.files[0]) {
-      showResult("error", "Missing file", "Please select a .jks file."); return;
+      showResult("error", "Missing file", "Please select a JKS, P12, or PFX file."); return;
     }
     if (!parsedKs) { await inspectFile(); if (!parsedKs) return; }
     var sPass = byId.srcPass.value, dPass = byId.destPass.value;
@@ -542,7 +769,7 @@
       showResult("error", "Missing fields", "Source password and destination (PFX) password are required."); return;
     }
     if (typeof forge === "undefined") {
-      showResult("error", "Library not loaded", "node-forge failed to load. Please check your internet connection and reload the page."); return;
+      showResult("error", "Library not loaded", "The local node-forge library failed to load. Reload the page."); return;
     }
 
     var selected = rowBoxes()
@@ -552,8 +779,14 @@
       showResult("error", "No entries selected", "Tick at least one entry in the table to include in the PFX."); return;
     }
 
-    byId.convertBtn.disabled = true; byId.convertBtn.textContent = "Converting…";
+    setBusy(true, "Converting…");
     try {
+      // A trusted-certificate-only PFX export does not decrypt a key, so key
+      // recovery alone cannot prove the JKS password or file integrity.
+      if (sourceFormat === "jks") {
+        await parseJks(sourceBytes, sPass, true);
+      }
+
       var items = [], renderQueue = [];
       for (var i = 0; i < selected.length; i++) {
         var built = await buildItem(selected[i], sPass);
@@ -562,7 +795,7 @@
       if (!items.length) throw new Error("Nothing to export — all selected entries failed to load.");
 
       var p12Der    = buildMultiEntryPfx(items, dPass);
-      var sizeBytes = triggerDownload(outName, p12Der);
+      var sizeBytes = triggerDownload(outName, p12Der, "application/x-pkcs12");
 
       var keysOut    = items.filter(function (it) { return it.kind === "key"; }).length;
       var trustedOut = items.length - keysOut;
@@ -570,7 +803,6 @@
         "Downloaded: " + outName + " (" + (sizeBytes / 1024).toFixed(2) + " KB) — " +
         keysOut    + " key entr" + (keysOut === 1 ? "y" : "ies") + ", " +
         trustedOut + " trusted cert" + (trustedOut === 1 ? "" : "s") + ".");
-      byId.certDetails.innerHTML = ""; byId.cards.innerHTML = "";
       renderQueue.forEach(function (r) { byId.cards.appendChild(entryCard(r)); });
     } catch (err) {
       console.error(err);
@@ -579,10 +811,195 @@
         msg += " — double-check the source password.";
       }
       showResult("error", "Conversion failed", msg);
-      byId.cards.innerHTML = "";
     } finally {
-      byId.convertBtn.disabled = false; byId.convertBtn.textContent = "Convert & Download";
+      setBusy(false, "Convert & Download");
     }
+  }
+
+  function addTruststoreMetrics(metrics, entryCount, duplicatesRemoved) {
+    byId.certDetails.appendChild(fieldRow("SHA-256 (raw JKS)", metrics.sha256));
+    byId.certDetails.appendChild(fieldRow("Entry count", String(entryCount)));
+    byId.certDetails.appendChild(fieldRow(
+      "Raw size",
+      metrics.rawSize + " bytes (" + (metrics.rawSize / 1024).toFixed(2) + " KiB)"
+    ));
+    byId.certDetails.appendChild(fieldRow(
+      "Azure CLI base64 size",
+      metrics.projectedEncodedSize + " bytes (" +
+      (metrics.projectedEncodedSize / 1024).toFixed(2) +
+      " KiB; encodebytes with LF every 76 characters)"
+    ));
+    byId.certDetails.appendChild(fieldRow("Deduplicated", String(duplicatesRemoved)));
+    byId.certDetails.appendChild(fieldRow(
+      "Password requirement",
+      "Destination password must equal connector truststoreFilePassword"
+    ));
+  }
+
+  function selectedTruststoreCandidates() {
+    return rowBoxes()
+      .filter(function (box) { return box.checked; })
+      .map(function (box) {
+        return truststoreCandidates[Number(box.closest("tr").dataset.candidateIdx)];
+      })
+      .filter(Boolean);
+  }
+
+  async function createTruststore() {
+    if (!byId.file.files || !byId.file.files[0]) {
+      showResult("error", "Missing file", "Please select a JKS, P12, or PFX file.");
+      return;
+    }
+    if (!parsedKs) { await inspectFile(); if (!parsedKs) return; }
+
+    var sPass = byId.srcPass.value;
+    var dPass = byId.destPass.value;
+    var outName = byId.destFilename.value.trim() || "truststore.jks";
+    if (!sPass || !dPass) {
+      showResult(
+        "error",
+        "Missing fields",
+        "Source and destination passwords are required. The destination password must equal connector truststoreFilePassword."
+      );
+      return;
+    }
+    if (typeof Jks === "undefined") {
+      showResult("error", "Library not loaded", "The local JKS module failed to load. Reload the page.");
+      return;
+    }
+
+    var selected = selectedTruststoreCandidates();
+    if (!selected.length) {
+      showResult("error", "No certificates selected", "Select at least one certificate for the truststore.");
+      return;
+    }
+
+    setBusy(true, "Building truststore…");
+    try {
+      // Re-open with the current source password immediately before writing.
+      // For JKS this verifies the SHA-1 integrity trailer. For PKCS#12,
+      // node-forge verifies the source MAC while parsing.
+      if (sourceFormat === "jks") {
+        await parseJks(sourceBytes, sPass, true);
+      } else if (sourceFormat === "p12") {
+        parseP12(sourceBytes, sPass);
+      } else {
+        throw new Error("The source format is no longer available; select the file again.");
+      }
+
+      var built = await Jks.createTruststore(selected.map(function (candidate) {
+        return {
+          alias: candidate.requestedAlias,
+          certificate: candidate.certificate,
+          sourceId: candidate.id,
+          metadata: {
+            sourceAlias: candidate.sourceAlias,
+            role: candidate.label,
+            subject: candidate.subject,
+            issuer: candidate.issuer,
+            validUntil: candidate.validUntil
+          }
+        };
+      }), dPass);
+      var metrics = await Jks.describeTruststore(built.bytes);
+
+      if (metrics.encodedSizeBlocked) {
+        showResult(
+          "error",
+          "Truststore not downloaded",
+          "The projected line-wrapped base64 secret value is " +
+          metrics.projectedEncodedSize + " bytes, which reaches or exceeds the 25 KiB limit. " +
+          "Remove certificates and try again."
+        );
+        addTruststoreMetrics(metrics, built.entries.length, built.duplicatesRemoved);
+        return;
+      }
+
+      triggerDownload(outName, built.bytes, "application/x-java-keystore");
+      var resultKind = metrics.nearRawLimit ? "warning" : "success";
+      var resultTitle = metrics.nearRawLimit
+        ? "Truststore downloaded — size warning"
+        : "Truststore created";
+      var resultMessage =
+        "Downloaded " + outName + " as a certificate-only Sun JKS v2 truststore. " +
+        "Destination password must equal connector truststoreFilePassword.";
+      if (metrics.nearRawLimit) {
+        resultMessage += " Raw JKS size is at or above 16 KiB; review the projected encoded size before upload.";
+      }
+      showResult(resultKind, resultTitle, resultMessage);
+      addTruststoreMetrics(metrics, built.entries.length, built.duplicatesRemoved);
+
+      built.entries.forEach(function (entry) {
+        var metadata = entry.metadata || {};
+        byId.cards.appendChild(entryCard({
+          alias: entry.alias,
+          badge: "TrustedCertEntry",
+          details: {
+            "Source alias": metadata.sourceAlias || "(deduplicated source)",
+            "Selection": metadata.role || "Certificate",
+            "Subject": metadata.subject || "(not available)",
+            "Issuer": metadata.issuer || "(not available)",
+            "Valid Until": metadata.validUntil || "(not available)",
+            "Certificate SHA-256": entry.sha256
+          }
+        }));
+      });
+    } catch (err) {
+      console.error(err);
+      var message = (err && err.message) ? err.message : String(err);
+      if (/wrong|password|integrity|MAC/i.test(message)) {
+        message += " — double-check the source password.";
+      }
+      showResult("error", "Truststore creation failed", message);
+    } finally {
+      setBusy(false, "Create Truststore & Download");
+    }
+  }
+
+  async function submitCurrentMode() {
+    if (currentMode() === "truststore") await createTruststore();
+    else await convertPfx();
+  }
+
+  function applyModeUi() {
+    var truststoreMode = currentMode() === "truststore";
+    var nextSuggestion = truststoreMode ? "truststore.jks" : "output.pfx";
+    if (!byId.destFilename.value.trim() || byId.destFilename.value === suggestedFilename) {
+      byId.destFilename.value = nextSuggestion;
+    }
+    suggestedFilename = nextSuggestion;
+
+    byId.appSubtitle.textContent = truststoreMode
+      ? "Create a certificate-only JKS truststore for an Azure Key Vault secret"
+      : "Convert a JKS, P12, or PFX keystore to a PFX file";
+    byId.sourceHint.textContent = truststoreMode
+      ? "Select a .jks, .p12, or .pfx source; private-key bytes are never written to the output"
+      : "Select a .jks, .p12, or .pfx file from your device";
+    byId.destFilenameLabel.textContent = truststoreMode
+      ? "Output JKS filename"
+      : "Output PFX filename";
+    byId.destPassLabel.textContent = truststoreMode
+      ? "Truststore password"
+      : "PFX password";
+    byId.destPass.placeholder = truststoreMode
+      ? "Must match truststoreFilePassword"
+      : "Destination store password";
+    byId.destPassHint.classList.toggle("hidden", !truststoreMode);
+    byId.truststoreNote.classList.toggle("hidden", !truststoreMode);
+    byId.cliHelp.classList.toggle("hidden", !truststoreMode);
+    byId.selKeys.textContent = truststoreMode ? "Defaults" : "Keys only";
+    byId.convertBtnLabel.textContent = truststoreMode
+      ? "Create Truststore & Download"
+      : "Convert & Download";
+    byId.result.classList.add("hidden");
+  }
+
+  if (typeof module === "object" && module.exports) {
+    module.exports = Object.freeze({
+      detectFormat: detectFormat,
+      parseP12: parseP12,
+      buildTruststoreCandidates: buildTruststoreCandidates
+    });
   }
 
   // ---------------- Form events ----------------
@@ -590,7 +1007,15 @@
   // P12 / PFX inspection requires the source password (forge has to decrypt
   // the bag tree and verify the MAC). When the user types the password after
   // selecting a P12, re-trigger inspect so the entries table populates.
-  byId.srcPass .addEventListener("blur",  function () { if (!parsedKs && byId.file.files && byId.file.files[0]) inspectFile(); });
+  byId.srcPass .addEventListener("blur", function () {
+    if (byId.file.files && byId.file.files[0]) inspectFile();
+  });
+  document.querySelectorAll('input[name="utility-mode"]').forEach(function (input) {
+    input.addEventListener("change", function () {
+      applyModeUi();
+      if (byId.file.files && byId.file.files[0]) inspectFile();
+    });
+  });
   byId.selAll  .addEventListener("click", function () { setAll(true); });
   byId.selNone .addEventListener("click", function () { setAll(false); });
   byId.selKeys .addEventListener("click", setKeysOnly);
@@ -598,10 +1023,15 @@
   byId.tbody   .addEventListener("change", function (e) {
     if (e.target && e.target.matches('input[type="checkbox"]')) syncToggle();
   });
-  byId.form.addEventListener("submit", function (e) { e.preventDefault(); convert(); });
+  byId.form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    submitCurrentMode();
+  });
   byId.form.addEventListener("reset", function () {
     byId.result.classList.add("hidden");
     byId.certDetails.innerHTML = ""; byId.cards.innerHTML = "";
     clearEntries(); resetToggles();
+    setTimeout(applyModeUi, 0);
   });
+  applyModeUi();
 })();

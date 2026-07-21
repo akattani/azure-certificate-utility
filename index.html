@@ -3,10 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; font-src 'self'; object-src 'none'; media-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'" />
   <title>Azure Certificate Utility</title>
   <link rel="stylesheet" href="style.css" />
-  <!-- node-forge UMD build: defines a global `forge` object. ~275 KB, cached after first load. -->
-  <script src="https://cdn.jsdelivr.net/npm/node-forge@1.3.1/dist/forge.min.js"></script>
+  <script src="vendor/forge.min.js" defer></script>
+  <script src="jks.js" defer></script>
+  <script src="app.js" defer></script>
 </head>
 <body>
   <main class="container">
@@ -20,16 +23,34 @@
         </svg>
         <div class="brand-text">
           <h1>Azure Certificate Utility</h1>
-          <p class="subtitle">Convert a JKS, P12, or PFX keystore to a PFX file</p>
+          <p class="subtitle" id="app-subtitle">Convert a JKS, P12, or PFX keystore to a PFX file</p>
         </div>
       </header>
       <div class="brand-divider"></div>
       <form id="convert-form">
+        <fieldset class="mode-picker">
+          <legend>Utility mode</legend>
+          <label class="mode-option">
+            <input type="radio" name="utility-mode" value="pfx" checked />
+            <span>
+              <strong>PFX / Certificate Converter</strong>
+              <small>Preserve private-key conversion behavior</small>
+            </span>
+          </label>
+          <label class="mode-option">
+            <input type="radio" name="utility-mode" value="truststore" />
+            <span>
+              <strong>Truststore for AKV Secret</strong>
+              <small>Emit a certificate-only Sun JKS v2 truststore</small>
+            </span>
+          </label>
+        </fieldset>
+
         <div class="row">
           <label for="jks-file">Source keystore</label>
           <div>
             <input type="file" id="jks-file" accept=".jks,.keystore,.p12,.pfx" required />
-            <p class="field-hint">Select a .jks, .p12, or .pfx file from your device</p>
+            <p class="field-hint" id="source-hint">Select a .jks, .p12, or .pfx file from your device</p>
           </div>
         </div>
 
@@ -57,7 +78,9 @@
             <table class="entries-table">
               <thead>
                 <tr>
-                  <th class="col-check"><input type="checkbox" id="select-toggle" checked /></th>
+                  <th class="col-check">
+                    <input type="checkbox" id="select-toggle" aria-label="Select all listed entries" checked />
+                  </th>
                   <th>Alias</th>
                   <th>Type</th>
                   <th>Subject</th>
@@ -73,24 +96,38 @@
         <hr />
 
         <div class="row">
-          <label for="dest-filename">Output PFX filename</label>
+          <label for="dest-filename" id="dest-filename-label">Output PFX filename</label>
           <input type="text" id="dest-filename" placeholder="mykeystore-dev.pfx" value="output.pfx" required />
         </div>
 
         <div class="row">
-          <label for="dest-pass">PFX password</label>
-          <div class="input-with-toggle">
-            <input type="password" id="dest-pass" placeholder="Destination store password" required autocomplete="off" />
-            <button type="button" class="toggle-pw" data-target="dest-pass" aria-label="Show password">Show</button>
+          <label for="dest-pass" id="dest-pass-label">PFX password</label>
+          <div>
+            <div class="input-with-toggle">
+              <input type="password" id="dest-pass" placeholder="Destination store password" required autocomplete="off" />
+              <button type="button" class="toggle-pw" data-target="dest-pass" aria-label="Show password">Show</button>
+            </div>
+            <p class="field-hint hidden" id="dest-pass-hint">
+              This destination password must exactly equal the connector
+              <code>truststoreFilePassword</code>.
+            </p>
           </div>
         </div>
+
+        <aside class="truststore-note hidden" id="truststore-note">
+          <strong>Certificate-only output</strong>
+          <p>
+            Private keys are never copied. PrivateKeyEntry rows default to leaf pinning;
+            intermediate and root trust anchors must be selected explicitly.
+          </p>
+        </aside>
 
         <div class="actions">
           <button type="submit" id="convert-btn">
             <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M12 3 V15 M6 11 L12 17 L18 11 M5 21 H19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
-            Convert &amp; Download
+            <span id="convert-btn-label">Convert &amp; Download</span>
           </button>
           <button type="reset" id="reset-btn" class="secondary">
             <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -99,11 +136,16 @@
             Clear
           </button>
         </div>
+
+        <div class="cli-help hidden" id="cli-help">
+          <strong>Upload the downloaded JKS as an Azure Key Vault secret</strong>
+          <code>az keyvault secret set --vault-name &lt;vault&gt; --name &lt;secret&gt; --file truststore.jks --encoding base64 --content-type application/x-java-keystore</code>
+        </div>
       </form>
     </section>
 
     <section id="result" class="card result hidden">
-      <h2 id="result-title"></h2>
+      <h2 id="result-title"><span class="sr-only">Conversion result</span></h2>
       <p id="result-message"></p>
       <div id="cert-details" class="cert-details"></div>
       <div id="entry-cards" class="entry-cards"></div>
@@ -113,7 +155,5 @@
       <p class="muted">All processing happens locally in your browser. No data is uploaded.</p>
     </footer>
   </main>
-
-  <script src="app.js"></script>
 </body>
 </html>
