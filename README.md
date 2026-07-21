@@ -7,7 +7,11 @@ A static browser utility with two distinct modes:
 
 All processing happens locally in the browser. There is no upload and no build step.
 
-**Live demo:** https://akattani.github.io/azure-certificate-utility/
+**Live demo (latest truststore release):**
+[https://akattani.github.io/azure-certificate-utility/?v=1038342](https://akattani.github.io/azure-certificate-utility/?v=1038342)
+
+The version query prevents an older cached GitHub Pages copy from opening. If
+the page was already open, use a hard refresh (`Cmd+Shift+R` on macOS).
 
 ## Truststore for AKV Secret
 
