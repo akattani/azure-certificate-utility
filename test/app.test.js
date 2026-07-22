@@ -374,3 +374,57 @@ test("AKV field helpers enforce names and stable file-based outputs", () => {
       "--content-type application/x-java-keystore"
   );
 });
+
+test("secret-name suggestion prefers trusted certificate CN with filename fallback", () => {
+  const keyPair = forge.pki.rsa.generateKeyPair({ bits: 1024, workers: 0 });
+  const certificate = createCertificate(
+    "Orders SAP PROD",
+    keyPair,
+    null,
+    null,
+    true
+  );
+  const parsed = {
+    entries: [{
+      type: "TrustedCertEntry",
+      certificates: [{ der: certificateDer(certificate) }]
+    }]
+  };
+  assert.equal(app.firstTrustedCommonName(parsed), "Orders SAP PROD");
+  assert.equal(
+    app.deriveSuggestedSecretName(parsed, "fallback-file.jks"),
+    "orders-sap-prod-truststore"
+  );
+
+  const invalidParsed = {
+    entries: [{
+      type: "TrustedCertEntry",
+      certificates: [{ der: new Uint8Array([0x01, 0x02, 0x03]) }]
+    }]
+  };
+  assert.equal(app.firstTrustedCommonName(invalidParsed), "");
+  assert.equal(
+    app.deriveSuggestedSecretName(invalidParsed, "my.orders.store.jks"),
+    "my-orders-store-truststore"
+  );
+});
+
+test("copy-feedback helpers apply and reset copied button state", () => {
+  const classes = new Set();
+  const button = {
+    textContent: "Copy value",
+    dataset: {},
+    classList: {
+      add(name) { classes.add(name); },
+      remove(name) { classes.delete(name); }
+    }
+  };
+  app.setCopyButtonCopied(button);
+  assert.equal(button.textContent, "Copied");
+  assert.equal(button.dataset.originalLabel, "Copy value");
+  assert.equal(classes.has("copied"), true);
+
+  app.resetCopyButtonState(button);
+  assert.equal(button.textContent, "Copy value");
+  assert.equal(classes.has("copied"), false);
+});

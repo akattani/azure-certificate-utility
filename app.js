@@ -28,12 +28,12 @@
     form: $("truststore-form"), file: $("trust-jks-file"),
     password: $("trust-jks-pass"), prepare: $("prepare-truststore"),
     result: $("trust-result"), title: $("trust-result-title"),
-    message: $("trust-result-message"), metrics: $("trust-metrics"),
+    message: $("trust-result-message"), details: $("trust-details"),
+    metrics: $("trust-metrics"),
     entries: $("trust-entry-list"), artifacts: $("trust-artifacts"),
     copyBase64: $("copy-base64"), downloadBase64: $("download-base64"),
     toggleBase64: $("toggle-base64"), base64View: $("base64-view"),
-    base64Output: $("base64-output"), copyCli: $("copy-cli"),
-    cliCommand: $("cli-command"), actionStatus: $("trust-action-status"),
+    base64Output: $("base64-output"), actionStatus: $("trust-action-status"),
     secretName: $("secret-name"), secretNameStatus: $("secret-name-status"),
     copySecretName: $("copy-secret-name"),
     copyContentType: $("copy-content-type"),
@@ -43,6 +43,7 @@
   var sourceBytes = null;
   var sourceFormat = null;
   var truststoreArtifact = null;
+  var trustSecretNameTouched = false;
 
   var CLI_COMMAND =
     "az keyvault secret set --vault-name <vault> --name <secret> " +
@@ -144,6 +145,41 @@
     trustById.actionStatus.textContent = message || "";
     trustById.actionStatus.classList.toggle("error", !!isError);
   }
+  function collapseTrustDetails() {
+    if (trustById.details) trustById.details.open = false;
+  }
+  function setCopyButtonCopied(button) {
+    if (!button) return;
+    if (!button.dataset.originalLabel) {
+      button.dataset.originalLabel = button.textContent;
+    }
+    if (button._copyTimer) clearTimeout(button._copyTimer);
+    button.textContent = "Copied";
+    button.classList.add("copied");
+    button._copyTimer = setTimeout(function () {
+      resetCopyButtonState(button);
+    }, 1400);
+  }
+  function resetCopyButtonState(button) {
+    if (!button) return;
+    if (button._copyTimer) {
+      clearTimeout(button._copyTimer);
+      button._copyTimer = null;
+    }
+    if (button.dataset.originalLabel) {
+      button.textContent = button.dataset.originalLabel;
+    }
+    button.classList.remove("copied");
+  }
+  function resetCopyButtonStates() {
+    [
+      trustById.copySecretName,
+      trustById.copyContentType,
+      trustById.copyTagKey,
+      trustById.copyTagValue,
+      trustById.copyBase64
+    ].forEach(resetCopyButtonState);
+  }
   function clearGeneratedTruststore() {
     truststoreArtifact = null;
     trustById.artifacts.classList.add("hidden");
@@ -151,6 +187,8 @@
     trustById.base64Output.value = "";
     trustById.toggleBase64.textContent = "Show base64";
     trustById.toggleBase64.setAttribute("aria-expanded", "false");
+    collapseTrustDetails();
+    resetCopyButtonStates();
     setActionStatus("", false);
   }
   // SHA-1 of a Uint8Array, returned as a Uint8Array.
@@ -913,6 +951,67 @@
     };
   }
 
+  function firstTrustedCommonName(parsed) {
+    if (!parsed || !Array.isArray(parsed.entries)) return "";
+    for (var i = 0; i < parsed.entries.length; i++) {
+      var entry = parsed.entries[i];
+      if (
+        entry.type !== "TrustedCertEntry" ||
+        !entry.certificates ||
+        !entry.certificates.length
+      ) {
+        continue;
+      }
+      try {
+        var cert = derToForgeCert(entry.certificates[0].der);
+        var attrs = cert && cert.subject && cert.subject.attributes
+          ? cert.subject.attributes
+          : [];
+        for (var j = 0; j < attrs.length; j++) {
+          var attribute = attrs[j];
+          if (
+            attribute.shortName === "CN" ||
+            attribute.name === "commonName" ||
+            attribute.type === "2.5.4.3"
+          ) {
+            var value = String(attribute.value || "").trim();
+            if (value) return value;
+          }
+        }
+      } catch (_) {}
+    }
+    return "";
+  }
+
+  function sanitizeSecretNameFragment(value) {
+    return String(value || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-+|-+$/g, "");
+  }
+
+  function deriveSuggestedSecretName(parsed, filename) {
+    var commonName = sanitizeSecretNameFragment(firstTrustedCommonName(parsed));
+    var fallback = sanitizeSecretNameFragment(
+      String(filename || "truststore").replace(/\.jks$/i, "")
+    );
+    var base = commonName || fallback || "app-system";
+    if (!/-truststore$/i.test(base)) {
+      base += "-truststore";
+    }
+    if (base.length > 127) {
+      base = base.slice(0, 127).replace(/-+$/g, "");
+    }
+    return base || "app-system-truststore";
+  }
+
+  function applySecretNameSuggestion(parsed, filename) {
+    if (trustSecretNameTouched) return;
+    trustById.secretName.value = deriveSuggestedSecretName(parsed, filename);
+    syncSecretNameValidation();
+  }
+
   function validateSecretName(value) {
     var name = String(value || "");
     if (!name.length) {
@@ -935,6 +1034,7 @@
     trustById.result.classList.add(kind);
     trustById.title.textContent = title;
     trustById.message.textContent = message || "";
+    collapseTrustDetails();
     trustById.metrics.innerHTML = "";
     trustById.entries.innerHTML = "";
   }
@@ -977,6 +1077,7 @@
     try {
       var bytes = new Uint8Array(await readFileAsArrayBuffer(file));
       var prepared = await prepareExistingTruststore(bytes, trustById.password.value);
+      applySecretNameSuggestion(prepared.parsed, file.name);
       var metrics = prepared.metrics;
 
       if (metrics.encodedSizeBlocked) {
@@ -1047,9 +1148,13 @@
       parseP12: parseP12,
       validateCertificateOnlyJks: validateCertificateOnlyJks,
       prepareExistingTruststore: prepareExistingTruststore,
+      firstTrustedCommonName: firstTrustedCommonName,
+      deriveSuggestedSecretName: deriveSuggestedSecretName,
       validateSecretName: validateSecretName,
       buildCliCommand: buildCliCommand,
-      base64DownloadName: base64DownloadName
+      base64DownloadName: base64DownloadName,
+      setCopyButtonCopied: setCopyButtonCopied,
+      resetCopyButtonState: resetCopyButtonState
     });
   }
 
@@ -1106,10 +1211,12 @@
     return validation.valid;
   }
 
-  function copyWithStatus(value, successMessage) {
+  function copyWithStatus(value, successMessage, button) {
     copyText(value).then(function () {
+      setCopyButtonCopied(button);
       setActionStatus(successMessage, false);
     }).catch(function (error) {
+      resetCopyButtonState(button);
       setActionStatus(
         "Copy failed: " + ((error && error.message) || String(error)),
         true
@@ -1123,10 +1230,12 @@
   });
   trustById.form.addEventListener("reset", function () {
     setTimeout(function () {
+      trustSecretNameTouched = false;
       clearGeneratedTruststore();
       trustById.result.classList.add("hidden");
       trustById.metrics.innerHTML = "";
       trustById.entries.innerHTML = "";
+      collapseTrustDetails();
       syncSecretNameValidation();
       resetToggles();
     }, 0);
@@ -1134,27 +1243,39 @@
   trustById.file.addEventListener("change", function () {
     clearGeneratedTruststore();
     trustById.result.classList.add("hidden");
+    collapseTrustDetails();
   });
-  trustById.secretName.addEventListener("input", syncSecretNameValidation);
+  trustById.secretName.addEventListener("input", function () {
+    trustSecretNameTouched = true;
+    syncSecretNameValidation();
+  });
   trustById.copySecretName.addEventListener("click", function () {
     if (!syncSecretNameValidation()) {
       setActionStatus("Fix the secret name before copying it.", true);
       return;
     }
-    copyWithStatus(trustById.secretName.value, "Secret name copied.");
+    copyWithStatus(trustById.secretName.value, "Secret name copied.", trustById.copySecretName);
   });
   trustById.copyContentType.addEventListener("click", function () {
-    copyWithStatus("application/x-java-keystore", "Content type copied.");
+    copyWithStatus(
+      "application/x-java-keystore",
+      "Content type copied.",
+      trustById.copyContentType
+    );
   });
   trustById.copyTagKey.addEventListener("click", function () {
-    copyWithStatus("file-encoding", "Tag key copied.");
+    copyWithStatus("file-encoding", "Tag key copied.", trustById.copyTagKey);
   });
   trustById.copyTagValue.addEventListener("click", function () {
-    copyWithStatus("base64", "Tag value copied.");
+    copyWithStatus("base64", "Tag value copied.", trustById.copyTagValue);
   });
   trustById.copyBase64.addEventListener("click", function () {
     if (!truststoreArtifact) return;
-    copyWithStatus(truststoreArtifact.canonicalBase64, "Canonical base64 copied.");
+    copyWithStatus(
+      truststoreArtifact.canonicalBase64,
+      "Canonical base64 copied.",
+      trustById.copyBase64
+    );
   });
   trustById.downloadBase64.addEventListener("click", function () {
     if (!truststoreArtifact) return;
@@ -1173,11 +1294,6 @@
     trustById.toggleBase64.textContent = showing ? "Hide base64" : "Show base64";
     trustById.toggleBase64.setAttribute("aria-expanded", String(showing));
   });
-  trustById.copyCli.addEventListener("click", function () {
-    copyWithStatus(CLI_COMMAND, "Azure CLI command copied.");
-  });
-
-  trustById.cliCommand.textContent = CLI_COMMAND;
   syncSecretNameValidation();
   activateTab("pfx", false);
 })();

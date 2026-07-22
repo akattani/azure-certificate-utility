@@ -6,10 +6,10 @@
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; font-src 'self'; object-src 'none'; media-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'" />
   <title>Azure Certificate Utility</title>
-  <link rel="stylesheet" href="style.css?v=20260722-1255" />
+  <link rel="stylesheet" href="style.css?v=20260722-1322" />
   <script src="vendor/forge.min.js?v=1.3.1" defer></script>
-  <script src="jks.js?v=20260722-1255" defer></script>
-  <script src="app.js?v=20260722-1255" defer></script>
+  <script src="jks.js?v=20260722-1322" defer></script>
+  <script src="app.js?v=20260722-1322" defer></script>
 </head>
 <body>
   <main class="container">
@@ -169,14 +169,6 @@
           <h2>JKS → AKV Secret Base64</h2>
           <p>Verify certificate-only trust material and normalize mislabeled PKCS12 content to JKS when needed.</p>
         </div>
-        <aside class="limit-callout" aria-labelledby="secret-limit-title">
-          <h3 id="secret-limit-title">Azure Key Vault secret-value limit: 25 KiB</h3>
-          <p>
-            Base64 expansion and Azure CLI line wrapping leave about
-            <strong>18.5 KiB of practical raw JKS capacity</strong>. Generation reports
-            raw, encoded, warning, and remaining sizes and blocks output at or above 25 KiB.
-          </p>
-        </aside>
         <p class="workflow-reset-note">
           Each tab keeps its own form and state; certificate and truststore labels never mix.
         </p>
@@ -213,8 +205,11 @@
           <section id="trust-result" class="inline-result hidden" aria-labelledby="trust-result-title">
             <h3 id="trust-result-title">Truststore result</h3>
             <p id="trust-result-message"></p>
-            <div id="trust-metrics" class="cert-details"></div>
-            <div id="trust-entry-list" class="trust-entry-list"></div>
+            <details id="trust-details" class="trust-details">
+              <summary>Show verification details</summary>
+              <div id="trust-metrics" class="cert-details"></div>
+              <div id="trust-entry-list" class="trust-entry-list"></div>
+            </details>
           </section>
 
           <section
@@ -256,8 +251,8 @@
                     <button type="button" id="copy-secret-name" class="secondary">Copy name</button>
                   </div>
                   <p id="secret-name-help">
-                    Recommended pattern: <code>&lt;app&gt;-&lt;system&gt;-truststore</code>.
-                    Use 1–127 letters, digits, or hyphens only—no extension or dots.
+                    Suggested from certificate CN (editable). Use 1–127 letters,
+                    digits, or hyphens only—no extension or dots.
                   </p>
                   <output id="secret-name-status" class="field-validation" for="secret-name" aria-live="polite"></output>
                 </dd>
@@ -293,29 +288,6 @@
                 The password remains the connector/runtime
                 <code>truststoreFilePassword</code> secure property.
               </aside>
-            </section>
-
-            <section class="storage-method" aria-labelledby="cli-method-title">
-              <h4 id="cli-method-title">Method 2 — Azure CLI (native JKS only)</h4>
-              <p>
-                Azure CLI base64-encodes the original JKS automatically, so manual base64
-                copying is optional. It also adds the <code>file-encoding=base64</code> tag
-                automatically; Portal users must add that tag manually. Use this command only
-                for a verified native JKS. If the result says PKCS12 was normalized, use the
-                generated base64 with Method 1 instead of uploading the original file.
-              </p>
-              <code id="cli-command">az keyvault secret set --vault-name &lt;vault&gt; --name &lt;secret&gt; --file &lt;file.jks&gt; --encoding base64 --content-type application/x-java-keystore</code>
-              <button type="button" id="copy-cli" class="secondary">Copy command</button>
-            </section>
-
-            <section class="rotation-note" aria-labelledby="rotation-title">
-              <h4 id="rotation-title">Rotation</h4>
-              <ol>
-                <li>Create a new version under the <strong>same secret name</strong> using the new base64 JKS.</li>
-                <li>Keep connector version selection in <strong>LATEST</strong> mode.</li>
-                <li>Restart or redeploy the same Mule app artifact.</li>
-              </ol>
-              <p>No code or configuration change is required. Rotation is not live hot reload.</p>
             </section>
             <output class="action-status" id="trust-action-status" aria-live="polite"></output>
           </section>

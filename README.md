@@ -46,8 +46,8 @@ CRT, unknown formats, and stores containing private keys are rejected.
 5. Converts cert-only PKCS12 content to deterministic JKS using the same entered
    password, deduplicating identical certificates and resolving alias collisions.
 6. Produces canonical base64 for the verified or normalized JKS.
-7. Lets you copy the base64 or download a `.b64` file. Direct Azure CLI upload
-   is available for verified native JKS input only.
+7. Lets you copy the base64 or download a `.b64` file, with per-button copy
+   confirmation so it is obvious what was copied.
 
 The entered password must be configured in Mule as `truststoreFilePassword`.
 For normalized PKCS12 input, that same password protects the generated JKS. Do
@@ -71,12 +71,16 @@ warns at 90% of the encoded limit and blocks output at or above 25 KiB.
 
 ## Store in Azure Key Vault
 
-### Azure Portal
+Follow this short flow:
+
+1. Verify and prepare the truststore in Tab 2.
+2. Copy the generated base64 and AKV metadata values from **Method 1**.
+3. In Azure Key Vault, create a secret with the copied values.
 
 On **Create a secret**, use:
 
 - Upload options: `Manual`
-- Name: `<app>-<system>-truststore`
+- Name: suggested from the first certificate CN (editable)
 - Secret value: the copied base64 of the entire JKS
 - Content type: `application/x-java-keystore`
 - Enabled: `Yes`
@@ -84,24 +88,11 @@ On **Create a secret**, use:
 - Activation / expiration: optional
 
 Secret names support 1–127 letters, digits, or hyphens. Do not include `.jks`
-or dots in the secret name.
+or dots in the secret name. If the certificate CN is missing or unusable, the
+utility falls back to a filename-based suggestion.
 
 Do not paste the JKS password as the secret value. Keep it in the connector or
 runtime secure property named `truststoreFilePassword`.
-
-### Azure CLI (native JKS only)
-
-For a file confirmed by the utility as native JKS, the safer path is to let
-Azure CLI read and base64-encode it:
-
-```bash
-az keyvault secret set --vault-name <vault> --name <secret> --file <file.jks> --encoding base64 --content-type application/x-java-keystore
-```
-
-Azure CLI performs the base64 encoding and adds the `file-encoding=base64` tag
-automatically. Portal users must add that tag manually. Do not run this command
-against a `.jks` file that the utility identified as PKCS12: use the generated
-base64 with the Portal method so AKV receives the normalized JKS.
 
 ## Connector behavior
 
@@ -113,11 +104,6 @@ At Mule application initialization, the connector:
    or the deterministic normalized JKS for PKCS12 input).
 4. Verifies that it is a non-empty certificate-only JKS.
 5. Writes it atomically to the configured local path.
-
-For rotation, create a new version under the same secret name, keep the
-connector in `LATEST` mode, and restart or redeploy the same Mule application
-artifact. No code or configuration change is required. Rotation is not live hot
-reload; there is no live hot reload.
 
 ## Security
 
@@ -146,8 +132,9 @@ npm test
 
 Coverage includes PFX regression behavior, JKS password/integrity validation,
 cert-only PKCS12 normalization, private-key rejection, original-byte
-preservation, base64 round trips, 25 KiB boundaries, ARIA tab separation, AKV
-Portal fields, CLI instructions, CSP, and Java `keytool` interoperability.
+preservation, base64 round trips, 25 KiB boundaries, ARIA tab separation,
+simplified AKV Portal guidance, copy feedback states, CSP, and Java `keytool`
+interoperability.
 
 ## Limitations
 

@@ -57,13 +57,16 @@ test("ARIA tabs contain truly separate converter and JKS-only forms", () => {
   assert.doesNotMatch(trustPanel, /\.p12|\.pfx|\.pem|\.cer|\.crt/i);
 });
 
-test("Store in Azure Key Vault panel matches Portal, CLI, and rotation requirements", () => {
+test("Store in Azure Key Vault panel matches simplified portal-only flow", () => {
   const html = readProjectFile("index.html");
 
   assert.match(html, /Store in Azure Key Vault/);
+  assert.doesNotMatch(html, /Azure Key Vault secret-value limit: 25 KiB/);
+  assert.match(html, /id="trust-details"/);
+  assert.match(html, /Show verification details/);
   assert.match(html, /Upload options[\s\S]*<code>Manual<\/code>/);
-  assert.match(html, /&lt;app&gt;-&lt;system&gt;-truststore/);
-  assert.match(html, /Use 1–127 letters, digits, or hyphens only—no extension or dots/);
+  assert.match(html, /Suggested from certificate CN \(editable\)/);
+  assert.match(html, /Use 1–127 letters,[\s\S]*digits, or hyphens only—no extension or dots/);
   assert.match(html, /Secret value[\s\S]*generated base64 of the verified or normalized JKS/);
   assert.match(html, /application\/x-java-keystore/);
   assert.match(html, /Enabled[\s\S]*<code>Yes<\/code>/);
@@ -72,19 +75,15 @@ test("Store in Azure Key Vault panel matches Portal, CLI, and rotation requireme
   assert.match(html, /Do not paste the JKS password as the secret value/);
   assert.match(html, /truststoreFilePassword/);
   assert.match(html, /encoded secret value must remain below 25 KiB/);
-  assert.match(html, /same secret name/);
-  assert.match(html, /LATEST/);
-  assert.match(html, /Restart or redeploy the same Mule app artifact/);
-  assert.match(html, /No code or configuration change is required/);
-  assert.match(html, /not live hot reload/);
-  assert.match(html, /adds the <code>file-encoding=base64<\/code> tag[\s\S]*automatically/);
-  assert.match(html, /Portal users must add that tag manually/);
+  assert.doesNotMatch(html, /Method 2/i);
+  assert.doesNotMatch(html, /Azure CLI \(native JKS only\)/);
+  assert.doesNotMatch(html, /id="rotation-title"/);
   assert.match(html, /id="copy-secret-name"/);
   assert.match(html, /id="copy-content-type"/);
   assert.match(html, /id="copy-tag-key"/);
   assert.match(html, /id="copy-tag-value"/);
   assert.match(html, /id="copy-base64"/);
-  assert.match(html, /id="copy-cli"/);
+  assert.doesNotMatch(html, /id="copy-cli"/);
 });
 
 test("vendored node-forge matches the 1.3.1 browser bundle", () => {
@@ -97,20 +96,16 @@ test("vendored node-forge matches the 1.3.1 browser bundle", () => {
   );
 });
 
-test("README contains exact AKV field values and the safe CLI command", () => {
+test("README reflects concise portal-only truststore flow", () => {
   const readme = readProjectFile("README.md");
-  const command =
-    "az keyvault secret set --vault-name <vault> --name <secret> " +
-    "--file <file.jks> --encoding base64 " +
-    "--content-type application/x-java-keystore";
 
-  assert.match(readme, new RegExp(command.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   assert.match(readme, /Upload options.*Manual/);
   assert.match(readme, /Content type.*application\/x-java-keystore/);
   assert.match(readme, /Enabled.*Yes/);
   assert.match(readme, /file-encoding.*base64/);
-  assert.match(readme, /same secret name/i);
-  assert.match(readme, /LATEST/);
-  assert.match(readme, /No code or configuration change/);
-  assert.match(readme, /no live hot reload/i);
+  assert.match(readme, /suggested from the first certificate CN \(editable\)/i);
+  assert.match(readme, /per-button copy\s+confirmation/i);
+  assert.doesNotMatch(readme, /az keyvault secret set --vault-name/i);
+  assert.doesNotMatch(readme, /same secret name/i);
+  assert.doesNotMatch(readme, /LATEST/);
 });

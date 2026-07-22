@@ -158,23 +158,6 @@ form {
   color: var(--muted);
 }
 
-.limit-callout {
-  margin: 18px 32px 0;
-  padding: 14px 16px;
-  border-radius: 8px;
-  border: 2px solid #f3b55b;
-  background: var(--warning-bg);
-}
-
-.limit-callout h3 {
-  margin: 0;
-  font-size: 15px;
-}
-
-.limit-callout p {
-  margin: 5px 0 0;
-}
-
 .workflow-reset-note code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
@@ -612,6 +595,50 @@ button.secondary:hover {
   color: var(--error);
 }
 
+.trust-details {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+}
+
+.trust-details summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 10px 12px;
+  font-weight: 600;
+  color: var(--accent-hover);
+}
+
+.trust-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.trust-details summary::before {
+  content: ">";
+  display: inline-block;
+  margin-right: 8px;
+}
+
+.trust-details[open] summary::before {
+  content: "v";
+}
+
+.trust-details[open] summary {
+  border-bottom: 1px dashed var(--border);
+}
+
+.trust-details .cert-details {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.trust-details .trust-entry-list {
+  margin: 0 12px 12px;
+}
+
 .trust-entry-list {
   margin-top: 12px;
   padding: 12px 14px;
@@ -627,8 +654,7 @@ button.secondary:hover {
   font-size: 12px;
 }
 
-.storage-method,
-.rotation-note {
+.storage-method {
   margin-top: 18px;
   padding: 14px;
   border: 1px solid var(--border);
@@ -636,14 +662,12 @@ button.secondary:hover {
   background: #fff;
 }
 
-.storage-method h4,
-.rotation-note h4 {
+.storage-method h4 {
   margin: 0 0 8px;
   font-size: 15px;
 }
 
-.storage-method > p,
-.rotation-note > p {
+.storage-method > p {
   margin: 6px 0;
 }
 
@@ -700,17 +724,22 @@ button.compact {
   color: var(--error) !important;
 }
 
+button.copied {
+  color: #1f5f13;
+  border-color: #8fce64;
+  background: #eef8e6;
+}
+
+button.copied::after {
+  content: " [x]";
+}
+
 .password-warning {
   margin-top: 12px;
   padding: 10px 12px;
   border: 1px solid #f3b55b;
   border-radius: 6px;
   background: var(--warning-bg);
-}
-
-.rotation-note ol {
-  margin: 6px 0;
-  padding-left: 22px;
 }
 
 .field-hint code {
@@ -813,11 +842,6 @@ footer {
 
   .panel-intro {
     padding: 20px 18px 0;
-  }
-
-  .limit-callout {
-    margin-left: 18px;
-    margin-right: 18px;
   }
 
   .workflow-reset-note {
