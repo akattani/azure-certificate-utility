@@ -802,6 +802,19 @@
     var originalBytes = value instanceof Uint8Array
       ? new Uint8Array(value)
       : new Uint8Array(value);
+  var inputFormat = detectFormat(originalBytes);
+  if (inputFormat !== "jks") {
+    if (inputFormat === "p12") {
+      throw new Error(
+        "The selected file is PKCS12/PFX data (ASN.1 DER), not a binary JKS. " +
+        "Use the Certificate / PFX tab for PKCS12/PFX files."
+      );
+    }
+    throw new Error(
+      "The selected file is not a binary JKS (missing FE ED FE ED header). " +
+      "Truststore accepts existing .jks files only."
+    );
+  }
     var parsed = await Jks.parse(originalBytes, {
       password: password,
       verifyIntegrity: true

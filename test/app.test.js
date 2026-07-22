@@ -153,6 +153,35 @@ test("synthetic PKCS12 parsing preserves the friendly-name alias", () => {
   assert.equal(parsed.entries["fixture-alias"].certsDer.length, 1);
 });
 
+test("JKS-only preparation rejects PKCS12 files with a clear message", async () => {
+  const keyPair = forge.pki.rsa.generateKeyPair({ bits: 1024, workers: 0 });
+  const certificate = createCertificate(
+    "mislabelled-keystore.example.test",
+    keyPair,
+    null,
+    null,
+    false
+  );
+  const p12 = forge.pkcs12.toPkcs12Asn1(
+    keyPair.privateKey,
+    [certificate],
+    "source-password",
+    {
+      algorithm: "3des",
+      friendlyName: "fixture-alias",
+      generateLocalKeyId: true
+    }
+  );
+  const bytes = new Uint8Array(forge.util.binary.raw.decode(
+    forge.asn1.toDer(p12).getBytes()
+  ));
+
+  await assert.rejects(
+    app.prepareExistingTruststore(bytes, "any-password"),
+    /PKCS12\/PFX data.*not a binary JKS/
+  );
+});
+
 test("cert-only JKS preparation preserves every original byte and base64 round-trips", async () => {
   const keyPair = forge.pki.rsa.generateKeyPair({ bits: 1024, workers: 0 });
   const certificate = createCertificate(
