@@ -6,10 +6,10 @@
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; font-src 'self'; object-src 'none'; media-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'" />
   <title>Azure Certificate Utility</title>
-  <link rel="stylesheet" href="style.css" />
-  <script src="vendor/forge.min.js" defer></script>
-  <script src="jks.js" defer></script>
-  <script src="app.js" defer></script>
+  <link rel="stylesheet" href="style.css?v=20260721-2200" />
+  <script src="vendor/forge.min.js?v=1.3.1" defer></script>
+  <script src="jks.js?v=20260721-2200" defer></script>
+  <script src="app.js?v=20260721-2200" defer></script>
 </head>
 <body>
   <main class="container">
@@ -23,51 +23,71 @@
         </svg>
         <div class="brand-text">
           <h1>Azure Certificate Utility</h1>
-          <p class="subtitle" id="app-subtitle">Convert a JKS, P12, or PFX keystore to a PFX file</p>
+          <p class="subtitle" id="app-subtitle">Two private, browser-only certificate workflows</p>
         </div>
       </header>
       <div class="brand-divider"></div>
-      <form id="convert-form">
-        <section class="mode-picker" aria-labelledby="mode-picker-title">
-          <p class="mode-picker-title" id="mode-picker-title">Choose what you want to create</p>
-          <div class="mode-tabs" role="radiogroup" aria-label="Utility mode">
-            <label class="mode-option">
-              <input type="radio" name="utility-mode" value="pfx" checked />
-              <span>
-                <strong>Certificate / PFX</strong>
-                <small>Keep private keys and certificate chains</small>
-              </span>
-            </label>
-            <label class="mode-option">
-              <input type="radio" name="utility-mode" value="truststore" />
-              <span>
-                <strong>Truststore / JKS</strong>
-                <small>Trusted certificates only, for an AKV Secret</small>
-              </span>
-            </label>
-          </div>
-        </section>
+      <div class="workflow-tabs" role="tablist" aria-label="Certificate utility workflows">
+        <button
+          type="button"
+          id="pfx-tab"
+          class="workflow-tab"
+          role="tab"
+          aria-selected="true"
+          aria-controls="pfx-panel"
+          tabindex="0"
+          data-mode="pfx">
+          <strong>Certificate / PFX Converter</strong>
+          <small>Private keys and certificate chains</small>
+        </button>
+        <button
+          type="button"
+          id="truststore-tab"
+          class="workflow-tab"
+          role="tab"
+          aria-selected="false"
+          aria-controls="truststore-panel"
+          tabindex="-1"
+          data-mode="truststore">
+          <strong>JKS → AKV Secret Base64</strong>
+          <small>Verify and encode an existing cert-only JKS</small>
+        </button>
+      </div>
 
+      <section
+        id="pfx-panel"
+        class="workflow-panel"
+        role="tabpanel"
+        aria-labelledby="pfx-tab">
+        <div class="panel-intro">
+          <h2>Certificate / PFX Converter</h2>
+          <p>Convert a JKS, P12, or PFX source to PFX while preserving private keys, aliases, and chains.</p>
+        </div>
+        <div id="pfx-form-mount">
+      <form id="convert-form">
         <div class="row">
-          <label for="jks-file">Source keystore</label>
+          <label for="jks-file" id="source-label">Source keystore</label>
           <div>
             <input type="file" id="jks-file" accept=".jks,.keystore,.p12,.pfx" required />
             <p class="field-hint" id="source-hint">Select a .jks, .p12, or .pfx file from your device</p>
           </div>
         </div>
 
-        <div class="row">
+        <div class="row" id="source-password-row">
           <label for="src-pass">Source password</label>
-          <div class="input-with-toggle">
-            <input type="password" id="src-pass" placeholder="Source store password" required autocomplete="off" />
-            <button type="button" class="toggle-pw" data-target="src-pass" aria-label="Show password">Show</button>
+          <div>
+            <div class="input-with-toggle">
+              <input type="password" id="src-pass" placeholder="Source store password" required autocomplete="off" />
+              <button type="button" class="toggle-pw" data-target="src-pass" aria-label="Show password">Show</button>
+            </div>
+            <p class="field-hint" id="source-password-hint">Required for the source keystore.</p>
           </div>
         </div>
 
         <div id="entries-section" class="entries-section hidden">
           <div class="entries-header">
             <div>
-              <strong>Entries in keystore</strong>
+              <strong id="entries-heading">Entries in keystore</strong>
               <p class="field-hint" id="entries-subtitle">Pick which entries to include in the PFX</p>
             </div>
             <div class="entries-actions">
@@ -116,14 +136,6 @@
           </div>
         </div>
 
-        <aside class="truststore-note hidden" id="truststore-note">
-          <strong>Certificate-only output</strong>
-          <p>
-            Private keys are never copied. PrivateKeyEntry rows default to leaf pinning;
-            intermediate and root trust anchors must be selected explicitly.
-          </p>
-        </aside>
-
         <div class="actions">
           <button type="submit" id="convert-btn">
             <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -138,19 +150,181 @@
             Clear
           </button>
         </div>
-
-        <div class="cli-help hidden" id="cli-help">
-          <strong>Upload the downloaded JKS as an Azure Key Vault secret</strong>
-          <code>az keyvault secret set --vault-name &lt;vault&gt; --name &lt;secret&gt; --file truststore.jks --encoding base64 --content-type application/x-java-keystore</code>
-        </div>
       </form>
-    </section>
+        </div>
+        <section id="result" class="card result hidden">
+          <h2 id="result-title"><span class="sr-only">Conversion result</span></h2>
+          <p id="result-message"></p>
+          <div id="cert-details" class="cert-details"></div>
+          <div id="entry-cards" class="entry-cards"></div>
+        </section>
+      </section>
 
-    <section id="result" class="card result hidden">
-      <h2 id="result-title"><span class="sr-only">Conversion result</span></h2>
-      <p id="result-message"></p>
-      <div id="cert-details" class="cert-details"></div>
-      <div id="entry-cards" class="entry-cards"></div>
+      <section
+        id="truststore-panel"
+        class="workflow-panel hidden"
+        role="tabpanel"
+        aria-labelledby="truststore-tab">
+        <div class="panel-intro">
+          <h2>JKS → AKV Secret Base64</h2>
+          <p>Verify and encode an existing certificate-only JKS without changing a single source byte.</p>
+        </div>
+        <aside class="limit-callout" aria-labelledby="secret-limit-title">
+          <h3 id="secret-limit-title">Azure Key Vault secret-value limit: 25 KiB</h3>
+          <p>
+            Base64 expansion and Azure CLI line wrapping leave about
+            <strong>18.5 KiB of practical raw JKS capacity</strong>. Generation reports
+            raw, encoded, warning, and remaining sizes and blocks output at or above 25 KiB.
+          </p>
+        </aside>
+        <aside class="connector-callout" aria-labelledby="connector-flow-title">
+          <h3 id="connector-flow-title">What the connector does at startup</h3>
+          <ol>
+            <li>Receives the base64 secret value from Azure Key Vault.</li>
+            <li>Decodes it back to the byte-identical original JKS.</li>
+            <li>Validates the certificate-only JKS and writes it to its configured local path.</li>
+          </ol>
+          <p>The existing JKS password must match the connector <code>truststoreFilePassword</code>.</p>
+        </aside>
+        <p class="workflow-reset-note">
+          Each tab keeps its own form and state; certificate and truststore labels never mix.
+        </p>
+        <form id="truststore-form">
+          <div class="row">
+            <label for="trust-jks-file">Existing cert-only JKS</label>
+            <div>
+              <input type="file" id="trust-jks-file" accept=".jks" required />
+              <p class="field-hint">Only <code>.jks</code> is accepted. The original file is verified, never rebuilt.</p>
+            </div>
+          </div>
+
+          <div class="row">
+            <label for="trust-jks-pass">Existing JKS password</label>
+            <div class="input-with-toggle">
+              <input type="password" id="trust-jks-pass" placeholder="JKS integrity password" required autocomplete="off" />
+              <button type="button" class="toggle-pw" data-target="trust-jks-pass" aria-label="Show password">Show</button>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button type="submit" id="prepare-truststore">
+              <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3 V15 M6 11 L12 17 L18 11 M5 21 H19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              Verify &amp; Prepare Base64
+            </button>
+            <button type="reset" class="secondary">Clear</button>
+          </div>
+
+          <section id="trust-result" class="inline-result hidden" aria-labelledby="trust-result-title">
+            <h3 id="trust-result-title">Truststore result</h3>
+            <p id="trust-result-message"></p>
+            <div id="trust-metrics" class="cert-details"></div>
+            <div id="trust-entry-list" class="trust-entry-list"></div>
+          </section>
+
+          <section
+            class="trust-artifacts hidden"
+            id="trust-artifacts"
+            aria-labelledby="trust-artifacts-title">
+            <h3 id="trust-artifacts-title">Store in Azure Key Vault</h3>
+            <p>
+              The encoded secret value must remain below 25 KiB. Both methods store base64
+              of the entire original JKS; the connector decodes it back to identical bytes.
+            </p>
+            <div class="artifact-actions">
+              <button type="button" id="copy-base64">Copy base64</button>
+              <button type="button" id="download-base64" class="secondary">Download .b64</button>
+              <button type="button" id="toggle-base64" class="secondary" aria-expanded="false" aria-controls="base64-view">Show base64</button>
+            </div>
+            <div class="base64-view hidden" id="base64-view">
+              <label for="base64-output">Canonical AKV Secret value</label>
+              <textarea id="base64-output" rows="8" readonly spellcheck="false"></textarea>
+            </div>
+
+            <section class="storage-method" aria-labelledby="portal-method-title">
+              <h4 id="portal-method-title">Method 1 — Azure Portal: Create a secret</h4>
+              <dl class="portal-fields">
+                <dt>Upload options</dt>
+                <dd><code>Manual</code></dd>
+
+                <dt>Name</dt>
+                <dd>
+                  <div class="copy-field">
+                    <label for="secret-name" class="sr-only">Azure Key Vault secret name</label>
+                    <input
+                      type="text"
+                      id="secret-name"
+                      value="app-system-truststore"
+                      maxlength="127"
+                      pattern="[A-Za-z0-9-]+"
+                      aria-describedby="secret-name-help secret-name-status" />
+                    <button type="button" id="copy-secret-name" class="secondary">Copy name</button>
+                  </div>
+                  <p id="secret-name-help">
+                    Recommended pattern: <code>&lt;app&gt;-&lt;system&gt;-truststore</code>.
+                    Use 1–127 letters, digits, or hyphens only—no extension or dots.
+                  </p>
+                  <output id="secret-name-status" class="field-validation" for="secret-name" aria-live="polite"></output>
+                </dd>
+
+                <dt>Secret value</dt>
+                <dd>The generated base64 of the entire original JKS. Use <strong>Copy base64</strong> above.</dd>
+
+                <dt>Content type</dt>
+                <dd>
+                  <code id="content-type-value">application/x-java-keystore</code>
+                  <button type="button" id="copy-content-type" class="compact secondary">Copy</button>
+                </dd>
+
+                <dt>Enabled</dt>
+                <dd><code>Yes</code></dd>
+
+                <dt>Tags</dt>
+                <dd>
+                  Add mandatory tag
+                  <code id="tag-key-value">file-encoding</code>
+                  =
+                  <code id="tag-value-value">base64</code>
+                  <button type="button" id="copy-tag-key" class="compact secondary">Copy key</button>
+                  <button type="button" id="copy-tag-value" class="compact secondary">Copy value</button>
+                  <p>The connector validates this tag before decoding the secret.</p>
+                </dd>
+
+                <dt>Activation / expiration</dt>
+                <dd>Optional. Set lifecycle dates only when your certificate-rotation policy requires them.</dd>
+              </dl>
+              <aside class="password-warning" aria-labelledby="password-warning-title">
+                <strong id="password-warning-title">Do not paste the JKS password as the secret value.</strong>
+                The password remains the connector/runtime
+                <code>truststoreFilePassword</code> secure property.
+              </aside>
+            </section>
+
+            <section class="storage-method" aria-labelledby="cli-method-title">
+              <h4 id="cli-method-title">Method 2 — Azure CLI (recommended)</h4>
+              <p>
+                Azure CLI base64-encodes the original JKS automatically, so manual base64
+                copying is optional. It also adds the <code>file-encoding=base64</code> tag
+                automatically; Portal users must add that tag manually.
+              </p>
+              <code id="cli-command">az keyvault secret set --vault-name &lt;vault&gt; --name &lt;secret&gt; --file &lt;file.jks&gt; --encoding base64 --content-type application/x-java-keystore</code>
+              <button type="button" id="copy-cli" class="secondary">Copy command</button>
+            </section>
+
+            <section class="rotation-note" aria-labelledby="rotation-title">
+              <h4 id="rotation-title">Rotation</h4>
+              <ol>
+                <li>Create a new version under the <strong>same secret name</strong> using the new base64 JKS.</li>
+                <li>Keep connector version selection in <strong>LATEST</strong> mode.</li>
+                <li>Restart or redeploy the same Mule app artifact.</li>
+              </ol>
+              <p>No code or configuration change is required. Rotation is not live hot reload.</p>
+            </section>
+            <output class="action-status" id="trust-action-status" aria-live="polite"></output>
+          </section>
+        </form>
+      </section>
     </section>
 
     <footer>

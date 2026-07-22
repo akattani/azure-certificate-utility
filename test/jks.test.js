@@ -186,7 +186,22 @@ test("modified UTF-8 aliases round-trip through a JKS", async () => {
   assert.equal(parsed.entries[0].alias, alias);
 });
 
-test("Azure CLI line-wrapped base64 projection and size flags are deterministic", async () => {
+test("canonical and Azure CLI-wrapped base64 decode to identical original bytes", () => {
+  const input = crypto.randomBytes(4097);
+  const artifacts = Jks.createBase64Artifacts(input);
+  const projection = Jks.projectAzureCliBase64Size(input.length);
+
+  assert.equal(artifacts.canonicalSize, projection.base64Characters);
+  assert.equal(artifacts.azureCliWrappedSize, projection.projectedBytes);
+  assert.match(artifacts.azureCliWrapped, /\n$/);
+  assert.ok(
+    artifacts.azureCliWrapped.trimEnd().split("\n").every((line) => line.length <= 76)
+  );
+  assert.deepEqual(Buffer.from(artifacts.canonical, "base64"), input);
+  assert.deepEqual(Buffer.from(artifacts.azureCliWrapped, "base64"), input);
+});
+
+test("Azure CLI line-wrapped base64 projection and 25 KiB boundaries are deterministic", async () => {
   assert.deepEqual(Jks.projectAzureCliBase64Size(57), {
     base64Characters: 76,
     lineBreaks: 1,
@@ -203,6 +218,20 @@ test("Azure CLI line-wrapped base64 projection and size flags are deterministic"
 
   const blocked = await Jks.describeTruststore(new Uint8Array(19 * 1024));
   assert.equal(blocked.encodedSizeBlocked, true);
+
+  const limit = Jks.constants.secretLimitBytes;
+  const maximumRaw = Jks.maxRawSizeForSecretLimit(limit - 1);
+  const allowed = await Jks.describeTruststore(new Uint8Array(maximumRaw));
+  const atOrAboveCeiling = await Jks.describeTruststore(
+    new Uint8Array(maximumRaw + 1)
+  );
+
+  assert.ok(allowed.projectedEncodedSize < limit);
+  assert.equal(allowed.encodedSizeBlocked, false);
+  assert.ok(atOrAboveCeiling.projectedEncodedSize >= limit);
+  assert.equal(atOrAboveCeiling.encodedSizeBlocked, true);
+  assert.equal(allowed.maxRawSize, maximumRaw);
+  assert.ok(maximumRaw / 1024 > 18 && maximumRaw / 1024 < 19);
 });
 
 test("Java keytool accepts the generated Sun JKS v2 truststore when available", async (t) => {

@@ -23,6 +23,7 @@
   var BASE64_LINE_LENGTH = 76;
   var RAW_WARNING_BYTES = 16 * 1024;
   var SECRET_LIMIT_BYTES = 25 * 1024;
+  var ENCODED_WARNING_BYTES = Math.floor(SECRET_LIMIT_BYTES * 0.9);
   var WHITENER = new Uint8Array([
     77, 105, 103, 104, 116, 121, 32, 65, 112,
     104, 114, 111, 100, 105, 116, 101
@@ -460,6 +461,51 @@
     };
   }
 
+  function encodeBase64(value) {
+    var bytes = toUint8Array(value);
+    var alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    var output = "";
+    for (var offset = 0; offset < bytes.length; offset += 3) {
+      var first = bytes[offset];
+      var hasSecond = offset + 1 < bytes.length;
+      var hasThird = offset + 2 < bytes.length;
+      var second = hasSecond ? bytes[offset + 1] : 0;
+      var third = hasThird ? bytes[offset + 2] : 0;
+      var value24 = (first << 16) | (second << 8) | third;
+      output +=
+        alphabet[(value24 >>> 18) & 0x3F] +
+        alphabet[(value24 >>> 12) & 0x3F] +
+        (hasSecond ? alphabet[(value24 >>> 6) & 0x3F] : "=") +
+        (hasThird ? alphabet[value24 & 0x3F] : "=");
+    }
+    return output;
+  }
+
+  function wrapBase64(value, lineLength) {
+    var text = String(value);
+    var width = lineLength == null ? BASE64_LINE_LENGTH : lineLength;
+    if (!Number.isSafeInteger(width) || width <= 0) {
+      throw new TypeError("Base64 line length must be a positive integer");
+    }
+    if (!text.length) return "";
+    var lines = [];
+    for (var offset = 0; offset < text.length; offset += width) {
+      lines.push(text.slice(offset, offset + width));
+    }
+    return lines.join("\n") + "\n";
+  }
+
+  function createBase64Artifacts(value) {
+    var canonical = encodeBase64(value);
+    var azureCliWrapped = wrapBase64(canonical);
+    return {
+      canonical: canonical,
+      azureCliWrapped: azureCliWrapped,
+      canonicalSize: canonical.length,
+      azureCliWrappedSize: azureCliWrapped.length
+    };
+  }
+
   function projectAzureCliBase64Size(rawSize) {
     if (!Number.isSafeInteger(rawSize) || rawSize < 0) {
       throw new TypeError("Raw size must be a non-negative integer");
@@ -475,16 +521,39 @@
     };
   }
 
+  function maxRawSizeForSecretLimit(limitBytes) {
+    if (!Number.isSafeInteger(limitBytes) || limitBytes < 0) {
+      throw new TypeError("Secret limit must be a non-negative integer");
+    }
+    var low = 0;
+    var high = Math.floor(limitBytes * 3 / 4) + 3;
+    while (low < high) {
+      var middle = Math.ceil((low + high) / 2);
+      if (projectAzureCliBase64Size(middle).projectedBytes <= limitBytes) {
+        low = middle;
+      } else {
+        high = middle - 1;
+      }
+    }
+    return low;
+  }
+
   async function describeTruststore(value) {
     var bytes = toUint8Array(value);
     var projection = projectAzureCliBase64Size(bytes.length);
+    var remaining = SECRET_LIMIT_BYTES - projection.projectedBytes;
     return {
       sha256: hex(await digest("SHA-256", bytes)),
       rawSize: bytes.length,
       base64Characters: projection.base64Characters,
       lineBreaks: projection.lineBreaks,
       projectedEncodedSize: projection.projectedBytes,
+      remainingEncodedBytes: remaining,
+      secretLimitBytes: SECRET_LIMIT_BYTES,
+      encodedWarningBytes: ENCODED_WARNING_BYTES,
+      maxRawSize: maxRawSizeForSecretLimit(SECRET_LIMIT_BYTES - 1),
       nearRawLimit: bytes.length >= RAW_WARNING_BYTES,
+      nearEncodedLimit: projection.projectedBytes >= ENCODED_WARNING_BYTES,
       encodedSizeBlocked: projection.projectedBytes >= SECRET_LIMIT_BYTES
     };
   }
@@ -497,6 +566,7 @@
       trustedCertTag: TRUSTED_CERT_TAG,
       rawWarningBytes: RAW_WARNING_BYTES,
       secretLimitBytes: SECRET_LIMIT_BYTES,
+      encodedWarningBytes: ENCODED_WARNING_BYTES,
       base64LineLength: BASE64_LINE_LENGTH
     }),
     encodeModifiedUtf8: encodeModifiedUtf8,
@@ -505,7 +575,11 @@
     parse: parse,
     normalizeCertificates: normalizeCertificates,
     createTruststore: createTruststore,
+    encodeBase64: encodeBase64,
+    wrapBase64: wrapBase64,
+    createBase64Artifacts: createBase64Artifacts,
     projectAzureCliBase64Size: projectAzureCliBase64Size,
+    maxRawSizeForSecretLimit: maxRawSizeForSecretLimit,
     describeTruststore: describeTruststore
   });
 });

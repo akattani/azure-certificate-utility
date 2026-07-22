@@ -64,7 +64,8 @@ globalThis.document = {
 
 const forge = require("../vendor/forge.min.js");
 globalThis.forge = forge;
-globalThis.Jks = require("../jks.js");
+const Jks = require("../jks.js");
+globalThis.Jks = Jks;
 
 forge.random.getBytesSync = function (count) {
   return crypto.randomBytes(count).toString("binary");
@@ -152,46 +153,98 @@ test("synthetic PKCS12 parsing preserves the friendly-name alias", () => {
   assert.equal(parsed.entries["fixture-alias"].certsDer.length, 1);
 });
 
-test("truststore candidates default trusted entries and leaf pinning only", () => {
-  const rootKeyPair = forge.pki.rsa.generateKeyPair({ bits: 1024, workers: 0 });
-  const root = createCertificate(
-    "root.example.test",
-    rootKeyPair,
+test("cert-only JKS preparation preserves every original byte and base64 round-trips", async () => {
+  const keyPair = forge.pki.rsa.generateKeyPair({ bits: 1024, workers: 0 });
+  const certificate = createCertificate(
+    "trusted.example.test",
+    keyPair,
     null,
     null,
     true
   );
-  const leafKeyPair = forge.pki.rsa.generateKeyPair({ bits: 1024, workers: 0 });
-  const leaf = createCertificate(
-    "leaf.example.test",
-    leafKeyPair,
-    root,
-    rootKeyPair.privateKey,
-    false
+  const original = await Jks.createTruststore([{
+    alias: "trusted-root",
+    certificate: certificateDer(certificate)
+  }], "existing-password");
+
+  const prepared = await app.prepareExistingTruststore(
+    original.bytes,
+    "existing-password"
   );
-  const rootDer = certificateDer(root);
-  const leafDer = certificateDer(leaf);
-  const candidates = app.buildTruststoreCandidates({
-    "trusted-root": {
-      type: "TrustedCertEntry",
-      certsDer: [rootDer]
-    },
-    identity: {
-      type: "PrivateKeyEntry",
-      certsDer: [leafDer, rootDer]
-    }
+
+  assert.deepEqual(prepared.originalBytes, original.bytes);
+  assert.deepEqual(
+    new Uint8Array(Buffer.from(prepared.canonicalBase64, "base64")),
+    original.bytes
+  );
+  assert.deepEqual(
+    new Uint8Array(Buffer.from(
+      prepared.azureCliWrappedBase64.replace(/\s/g, ""),
+      "base64"
+    )),
+    original.bytes
+  );
+  assert.equal(prepared.parsed.entries.length, 1);
+  assert.equal(prepared.parsed.entries[0].type, "TrustedCertEntry");
+});
+
+test("JKS-only preparation rejects wrong passwords and tampering", async () => {
+  const keyPair = forge.pki.rsa.generateKeyPair({ bits: 1024, workers: 0 });
+  const certificate = createCertificate(
+    "integrity.example.test",
+    keyPair,
+    null,
+    null,
+    true
+  );
+  const original = await Jks.createTruststore([{
+    alias: "integrity",
+    certificate: certificateDer(certificate)
+  }], "correct-password");
+
+  await assert.rejects(
+    app.prepareExistingTruststore(original.bytes, "wrong-password"),
+    /integrity check failed/
+  );
+
+  const tampered = original.bytes.slice();
+  tampered[tampered.length - 21] ^= 0x01;
+  await assert.rejects(
+    app.prepareExistingTruststore(tampered, "correct-password"),
+    /integrity check failed/
+  );
+});
+
+test("certificate-only validation rejects empty and private-key JKS entries", () => {
+  assert.throws(
+    () => app.validateCertificateOnlyJks({ entries: [] }),
+    /at least one trusted certificate/
+  );
+  assert.throws(
+    () => app.validateCertificateOnlyJks({
+      entries: [{
+        alias: "client-identity",
+        type: "PrivateKeyEntry",
+        certificates: [{ der: new Uint8Array([1]) }]
+      }]
+    }),
+    /PrivateKeyEntry is not allowed.*Sanitize the JKS elsewhere/
+  );
+});
+
+test("AKV field helpers enforce names and stable file-based outputs", () => {
+  assert.deepEqual(app.validateSecretName("orders-sap-truststore"), {
+    valid: true,
+    message: "Valid Azure Key Vault secret name."
   });
-
-  const trusted = candidates.find((candidate) => candidate.role === "trusted");
-  const leafCandidate = candidates.find((candidate) => candidate.role === "leaf");
-  const rootCandidate = candidates.find((candidate) => candidate.role === "root");
-
-  assert.equal(trusted.requestedAlias, "trusted-root");
-  assert.equal(trusted.defaultSelected, true);
-  assert.equal(leafCandidate.requestedAlias, "identity-leaf");
-  assert.equal(leafCandidate.defaultSelected, true);
-  assert.match(leafCandidate.label, /leaf pinning/);
-  assert.equal(rootCandidate.requestedAlias, "identity-root-1");
-  assert.equal(rootCandidate.defaultSelected, false);
-  assert.match(rootCandidate.label, /opt-in trust anchor/);
+  assert.equal(app.validateSecretName("orders.jks").valid, false);
+  assert.equal(app.validateSecretName("orders_secret").valid, false);
+  assert.equal(app.validateSecretName("").valid, false);
+  assert.equal(app.base64DownloadName("orders.jks"), "orders.b64");
+  assert.equal(
+    app.buildCliCommand(),
+    "az keyvault secret set --vault-name <vault> --name <secret> " +
+      "--file <file.jks> --encoding base64 " +
+      "--content-type application/x-java-keystore"
+  );
 });

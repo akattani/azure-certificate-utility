@@ -1,131 +1,142 @@
 # Azure Certificate Utility
 
-A static browser utility with two distinct modes:
+A browser-only utility with two separate tabs:
 
-- **PFX / Certificate Converter** converts JKS, P12, or PFX input to a multi-entry PFX while preserving the existing key-and-chain behavior.
-- **Truststore for AKV Secret** converts JKS, P12, or PFX input to a true certificate-only Sun JKS v2 truststore suitable for storage as an Azure Key Vault secret.
+- **Certificate / PFX Converter** keeps the original JKS/P12/PFX-to-PFX workflow.
+- **JKS → AKV Secret Base64** verifies and encodes an existing certificate-only JKS without changing its bytes.
 
-All processing happens locally in the browser. There is no upload and no build step.
+All processing happens locally. Files, passwords, certificates, private keys, and
+base64 values are never uploaded by this page.
 
-**Live demo (latest truststore release):**
-[https://akattani.github.io/azure-certificate-utility/?v=1038342](https://akattani.github.io/azure-certificate-utility/?v=1038342)
+**Live demo:** [https://akattani.github.io/azure-certificate-utility/](https://akattani.github.io/azure-certificate-utility/)
 
-The version query prevents an older cached GitHub Pages copy from opening. If
-the page was already open, use a hard refresh (`Cmd+Shift+R` on macOS).
+If a previous version is cached, use a hard refresh (`Cmd+Shift+R` on macOS).
 
-## Truststore for AKV Secret
+## Tab 1: Certificate / PFX Converter
 
-The truststore workflow never writes private-key bytes:
+This tab preserves the original behavior:
 
-1. Choose **Truststore for AKV Secret**.
-2. Select a `.jks`, `.keystore`, `.p12`, or `.pfx` source and enter its password.
-3. Review the certificate-level selections:
-   - Every `TrustedCertEntry` certificate is selected by default.
-   - For every `PrivateKeyEntry`, only the leaf certificate is selected by default and is clearly labeled **leaf pinning**.
-   - Each additional chain member is exposed as an explicit, opt-in
-     **intermediate** or **root** trust-anchor row.
-4. Enter the destination password and download the JKS.
+- Accepts JKS, P12, and PFX input.
+- Lists aliases and allows entry selection.
+- Preserves private keys and assembles certificate chains.
+- Produces a PFX protected with the selected destination password.
+- Preserves aliases as PKCS#12 `friendlyName` values.
 
-Leaf pinning trusts that exact leaf certificate. A leaf rotation therefore requires rebuilding and replacing the truststore.
-
-The destination password **must exactly equal the connector `truststoreFilePassword`**.
-
-### Deterministic JKS output
-
-`jks.js` is a standalone browser-compatible JKS module. It writes:
-
-- Magic `0xFEEDFEED`
-- Version `2`
-- Tag `2` (`TrustedCertEntry`) records only
-- Aliases sorted by Java/UTF-16 string order
-- Timestamp int64 value `0`
-- Certificate type `X.509`
-- Original certificate DER bytes
-- Integrity trailer `SHA-1(UTF-16BE(password) + "Mighty Aphrodite" + body)`
-
-Aliases use deterministic role suffixes (`-leaf`, `-intermediate-1`, `-root-2`, and so on). Alias collisions use deterministic numeric suffixes. Selected certificates are deduplicated by SHA-256 before writing; when the same certificate is selected under more than one alias, the lexicographically smallest requested alias wins.
-
-The same selected certificate bytes, requested aliases, and password produce byte-identical output.
-
-### Size checks
-
-After generation, the UI reports:
-
-- SHA-256 of the raw JKS bytes
-- Final entry count
-- Raw JKS size
-- Projected Azure CLI base64 secret-value size
-
-The projection matches Python `base64.encodebytes`, which Azure CLI uses for `--encoding base64`: 76 base64 characters per line plus an LF line break. The UI warns at 16 KiB raw and blocks the download when the projected encoded value reaches or exceeds 25 KiB.
-
-Upload the downloaded file with:
-
-```bash
-az keyvault secret set --vault-name <vault> --name <secret> --file truststore.jks --encoding base64 --content-type application/x-java-keystore
-```
-
-Verify the generated truststore locally:
-
-```bash
-keytool -list -v -keystore truststore.jks -storetype JKS -storepass '<truststoreFilePassword>'
-```
-
-## PFX / Certificate Converter
-
-The original converter behavior remains available as the default mode:
-
-- Auto-detects JKS versus PKCS#12 bytes.
-- Lists source aliases; key entries remain selected by default.
-- Converts selected `PrivateKeyEntry` values to encrypted key bags with their assembled chains.
-- Converts selected `TrustedCertEntry` values to certificate bags.
-- Preserves source aliases as PKCS#12 `friendlyName` values.
-- Uses SHA-1 of each leaf DER as its `localKeyId`.
-- Builds one PFX with HMAC-SHA1 integrity and PBE-3DES-protected private-key bags.
-
-Verify converter output with:
+Verify the output with:
 
 ```bash
 keytool -list -v -keystore output.pfx -storetype PKCS12 -storepass '<pfx-password>'
 ```
 
-## Input validation and security
+## Tab 2: JKS → AKV Secret Base64
 
-- JKS parsing supports Java modified UTF-8, including NUL and UTF-16 surrogate code units.
-- Every JKS export verifies its integrity trailer against the supplied source password before output is written.
-- P12/PFX parsing verifies the PKCS#12 MAC through node-forge.
-- node-forge `1.3.1` is vendored at `vendor/forge.min.js`; the app makes no CDN request.
-- A restrictive Content Security Policy allows only local scripts and styles and disables network connections.
-- Passwords and certificate material remain in browser memory and are not logged.
+This tab is intentionally narrow: it accepts an existing `.jks` truststore only.
+It does not convert PFX, PEM, CER, CRT, or private-key stores.
+
+### What it does
+
+1. Reads the existing JKS and verifies its password and integrity trailer.
+2. Requires at least one entry.
+3. Requires every entry to be a `TrustedCertEntry`.
+4. Rejects every `PrivateKeyEntry`.
+5. Preserves the original JKS bytes exactly—there is no rebuild or conversion.
+6. Produces canonical base64 for the entire original JKS.
+7. Lets you copy the base64, download a `.b64` file, or use the safer Azure CLI command.
+
+The existing JKS password must be configured in Mule as
+`truststoreFilePassword`. Do not store that password as the JKS secret value.
+
+### Output and size checks
+
+After verification, the page reports:
+
+- SHA-256 of the original JKS bytes.
+- Number of trusted entries.
+- Raw JKS size.
+- Canonical base64 size.
+- Azure CLI line-wrapped base64 size.
+- Remaining capacity below the AKV limit.
+
+Azure Key Vault limits a secret value to 25 KiB. Base64 expansion and line
+wrapping leave approximately 18.5 KiB of practical raw JKS capacity. The page
+warns at 90% of the encoded limit and blocks output at or above 25 KiB.
+
+## Store in Azure Key Vault
+
+### Azure Portal
+
+On **Create a secret**, use:
+
+- Upload options: `Manual`
+- Name: `<app>-<system>-truststore`
+- Secret value: the copied base64 of the entire JKS
+- Content type: `application/x-java-keystore`
+- Enabled: `Yes`
+- Required tag: `file-encoding` = `base64`
+- Activation / expiration: optional
+
+Secret names support 1–127 letters, digits, or hyphens. Do not include `.jks`
+or dots in the secret name.
+
+Do not paste the JKS password as the secret value. Keep it in the connector or
+runtime secure property named `truststoreFilePassword`.
+
+### Azure CLI (recommended)
+
+The safer path is to let Azure CLI read and base64-encode the original JKS:
+
+```bash
+az keyvault secret set --vault-name <vault> --name <secret> --file <file.jks> --encoding base64 --content-type application/x-java-keystore
+```
+
+Azure CLI performs the base64 encoding and adds the `file-encoding=base64` tag
+automatically. Portal users must add that tag manually.
+
+## Connector behavior
+
+At Mule application initialization, the connector:
+
+1. Retrieves the AKV Secret.
+2. Validates the content type and `file-encoding=base64` tag.
+3. Decodes the value back to the byte-identical original JKS.
+4. Verifies that it is a non-empty certificate-only JKS.
+5. Writes it atomically to the configured local path.
+
+For rotation, create a new version under the same secret name, keep the
+connector in `LATEST` mode, and restart or redeploy the same Mule application
+artifact. No code or configuration change is required. Rotation is not live hot
+reload; there is no live hot reload.
+
+## Security
+
+- JKS integrity is verified before base64 is exposed.
+- Private-key entries are rejected in the truststore tab.
+- P12/PFX MAC validation remains enabled in the certificate tab.
+- node-forge `1.3.1` is vendored locally.
+- Content Security Policy disables external scripts and network connections.
+- Passwords and file contents remain in browser memory and are not logged.
 
 ## Run locally
-
-Serve the directory from localhost so Web Crypto is available in a secure context:
 
 ```bash
 python3 -m http.server 8000
 ```
 
-Then open `http://localhost:8000`.
-
-Runtime remains plain HTML, CSS, and JavaScript with no build step.
+Open `http://localhost:8000`.
 
 ## Tests
-
-The tests use Node's built-in test runner and synthetic X.509 certificates. No development dependencies are installed.
 
 ```bash
 npm test
 ```
 
-Coverage includes format sniffing, synthetic PKCS#12 alias preservation, explicit
-leaf/intermediate/root selection defaults, modified UTF-8, deterministic output,
-SHA-256 deduplication and alias ordering, JKS integrity rejection,
-certificate-only tag records, absence of private-key bytes, size projection,
-and a Java `keytool` cross-check when `keytool` is installed.
+Coverage includes PFX regression behavior, JKS password/integrity validation,
+private-key rejection, original-byte preservation, base64 round trips, 25 KiB
+boundaries, ARIA tab separation, AKV Portal fields, CLI instructions, CSP, and
+Java `keytool` interoperability.
 
 ## Limitations
 
-- JCEKS, BKS, and other non-JKS keystore variants are not supported.
-- P12/PFX source inspection requires its password because the bag tree must be decrypted.
-- Truststore output contains certificates only and cannot be used as a client-identity keystore.
-- Chain discovery follows issuer/subject distinguished names and stops at a self-signed root, a missing issuer, a loop, or 16 certificates.
+- The truststore tab accepts `.jks` only.
+- The JKS must already contain only `TrustedCertEntry` records.
+- Encoded values at or above 25 KiB cannot be stored in one AKV Secret.
