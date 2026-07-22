@@ -158,40 +158,23 @@ form {
   color: var(--muted);
 }
 
-.limit-callout,
-.connector-callout {
+.limit-callout {
   margin: 18px 32px 0;
   padding: 14px 16px;
   border-radius: 8px;
-}
-
-.limit-callout {
   border: 2px solid #f3b55b;
   background: var(--warning-bg);
 }
 
-.connector-callout {
-  border: 1px solid #cfe5bd;
-  background: #f7fced;
-}
-
-.limit-callout h3,
-.connector-callout h3 {
+.limit-callout h3 {
   margin: 0;
   font-size: 15px;
 }
 
-.limit-callout p,
-.connector-callout p,
-.connector-callout ol {
+.limit-callout p {
   margin: 5px 0 0;
 }
 
-.connector-callout ol {
-  padding-left: 22px;
-}
-
-.connector-callout code,
 .workflow-reset-note code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
@@ -832,8 +815,7 @@ footer {
     padding: 20px 18px 0;
   }
 
-  .limit-callout,
-  .connector-callout {
+  .limit-callout {
     margin-left: 18px;
     margin-right: 18px;
   }

@@ -177,15 +177,6 @@
             raw, encoded, warning, and remaining sizes and blocks output at or above 25 KiB.
           </p>
         </aside>
-        <aside class="connector-callout" aria-labelledby="connector-flow-title">
-          <h3 id="connector-flow-title">What the connector does at startup</h3>
-          <ol>
-            <li>Receives the base64 secret value from Azure Key Vault.</li>
-            <li>Decodes it back to the byte-identical original JKS.</li>
-            <li>Validates the certificate-only JKS and writes it to its configured local path.</li>
-          </ol>
-          <p>The existing JKS password must match the connector <code>truststoreFilePassword</code>.</p>
-        </aside>
         <p class="workflow-reset-note">
           Each tab keeps its own form and state; certificate and truststore labels never mix.
         </p>
