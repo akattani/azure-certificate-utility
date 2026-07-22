@@ -6,10 +6,10 @@
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; font-src 'self'; object-src 'none'; media-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'" />
   <title>Azure Certificate Utility</title>
-  <link rel="stylesheet" href="style.css?v=20260721-2200" />
+  <link rel="stylesheet" href="style.css?v=20260722-1255" />
   <script src="vendor/forge.min.js?v=1.3.1" defer></script>
-  <script src="jks.js?v=20260721-2200" defer></script>
-  <script src="app.js?v=20260721-2200" defer></script>
+  <script src="jks.js?v=20260722-1255" defer></script>
+  <script src="app.js?v=20260722-1255" defer></script>
 </head>
 <body>
   <main class="container">
@@ -50,7 +50,7 @@
           tabindex="-1"
           data-mode="truststore">
           <strong>JKS → AKV Secret Base64</strong>
-          <small>Verify and encode an existing cert-only JKS</small>
+          <small>Verify and normalize certificate-only trust material</small>
         </button>
       </div>
 
@@ -167,7 +167,7 @@
         aria-labelledby="truststore-tab">
         <div class="panel-intro">
           <h2>JKS → AKV Secret Base64</h2>
-          <p>Verify and encode an existing certificate-only JKS without changing a single source byte.</p>
+          <p>Verify certificate-only trust material and normalize mislabeled PKCS12 content to JKS when needed.</p>
         </div>
         <aside class="limit-callout" aria-labelledby="secret-limit-title">
           <h3 id="secret-limit-title">Azure Key Vault secret-value limit: 25 KiB</h3>
@@ -182,17 +182,20 @@
         </p>
         <form id="truststore-form">
           <div class="row">
-            <label for="trust-jks-file">Existing cert-only JKS</label>
+            <label for="trust-jks-file">Existing cert-only truststore</label>
             <div>
               <input type="file" id="trust-jks-file" accept=".jks" required />
-              <p class="field-hint">Only <code>.jks</code> is accepted. The original file is verified, never rebuilt.</p>
+              <p class="field-hint">
+                Only <code>.jks</code> filenames are accepted. Content is detected as native JKS or PKCS12;
+                private-key material is rejected.
+              </p>
             </div>
           </div>
 
           <div class="row">
-            <label for="trust-jks-pass">Existing JKS password</label>
+            <label for="trust-jks-pass">Existing truststore password</label>
             <div class="input-with-toggle">
-              <input type="password" id="trust-jks-pass" placeholder="JKS integrity password" required autocomplete="off" />
+              <input type="password" id="trust-jks-pass" placeholder="JKS or PKCS12 password" required autocomplete="off" />
               <button type="button" class="toggle-pw" data-target="trust-jks-pass" aria-label="Show password">Show</button>
             </div>
           </div>
@@ -220,8 +223,8 @@
             aria-labelledby="trust-artifacts-title">
             <h3 id="trust-artifacts-title">Store in Azure Key Vault</h3>
             <p>
-              The encoded secret value must remain below 25 KiB. Both methods store base64
-              of the entire original JKS; the connector decodes it back to identical bytes.
+              The encoded secret value must remain below 25 KiB. Native JKS bytes are preserved;
+              cert-only PKCS12 content is normalized to JKS before base64 encoding.
             </p>
             <div class="artifact-actions">
               <button type="button" id="copy-base64">Copy base64</button>
@@ -260,7 +263,7 @@
                 </dd>
 
                 <dt>Secret value</dt>
-                <dd>The generated base64 of the entire original JKS. Use <strong>Copy base64</strong> above.</dd>
+                <dd>The generated base64 of the verified or normalized JKS. Use <strong>Copy base64</strong> above.</dd>
 
                 <dt>Content type</dt>
                 <dd>
@@ -293,11 +296,13 @@
             </section>
 
             <section class="storage-method" aria-labelledby="cli-method-title">
-              <h4 id="cli-method-title">Method 2 — Azure CLI (recommended)</h4>
+              <h4 id="cli-method-title">Method 2 — Azure CLI (native JKS only)</h4>
               <p>
                 Azure CLI base64-encodes the original JKS automatically, so manual base64
                 copying is optional. It also adds the <code>file-encoding=base64</code> tag
-                automatically; Portal users must add that tag manually.
+                automatically; Portal users must add that tag manually. Use this command only
+                for a verified native JKS. If the result says PKCS12 was normalized, use the
+                generated base64 with Method 1 instead of uploading the original file.
               </p>
               <code id="cli-command">az keyvault secret set --vault-name &lt;vault&gt; --name &lt;secret&gt; --file &lt;file.jks&gt; --encoding base64 --content-type application/x-java-keystore</code>
               <button type="button" id="copy-cli" class="secondary">Copy command</button>

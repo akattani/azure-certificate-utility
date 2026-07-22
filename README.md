@@ -3,7 +3,8 @@
 A browser-only utility with two separate tabs:
 
 - **Certificate / PFX Converter** keeps the original JKS/P12/PFX-to-PFX workflow.
-- **JKS → AKV Secret Base64** verifies and encodes an existing certificate-only JKS without changing its bytes.
+- **JKS → AKV Secret Base64** verifies certificate-only trust material and
+  normalizes PKCS12 content mislabeled with a `.jks` filename when needed.
 
 All processing happens locally. Files, passwords, certificates, private keys, and
 base64 values are never uploaded by this page.
@@ -30,27 +31,34 @@ keytool -list -v -keystore output.pfx -storetype PKCS12 -storepass '<pfx-passwor
 
 ## Tab 2: JKS → AKV Secret Base64
 
-This tab is intentionally narrow: it accepts an existing `.jks` truststore only.
-It does not convert PFX, PEM, CER, CRT, or private-key stores.
+This tab is intentionally narrow: it accepts a `.jks` filename and detects the
+actual content from its bytes. Native JKS and PKCS12 are supported; PEM, CER,
+CRT, unknown formats, and stores containing private keys are rejected.
 
 ### What it does
 
-1. Reads the existing JKS and verifies its password and integrity trailer.
-2. Requires at least one entry.
-3. Requires every entry to be a `TrustedCertEntry`.
-4. Rejects every `PrivateKeyEntry`.
-5. Preserves the original JKS bytes exactly—there is no rebuild or conversion.
-6. Produces canonical base64 for the entire original JKS.
-7. Lets you copy the base64, download a `.b64` file, or use the safer Azure CLI command.
+1. Detects native JKS (`FE ED FE ED`) or PKCS12/ASN.1 content from the bytes,
+   independent of the `.jks` filename.
+2. Verifies the entered password and the format's integrity protection.
+3. Requires at least one trusted certificate and rejects every private-key bag
+   or `PrivateKeyEntry`.
+4. Preserves native certificate-only JKS bytes exactly.
+5. Converts cert-only PKCS12 content to deterministic JKS using the same entered
+   password, deduplicating identical certificates and resolving alias collisions.
+6. Produces canonical base64 for the verified or normalized JKS.
+7. Lets you copy the base64 or download a `.b64` file. Direct Azure CLI upload
+   is available for verified native JKS input only.
 
-The existing JKS password must be configured in Mule as
-`truststoreFilePassword`. Do not store that password as the JKS secret value.
+The entered password must be configured in Mule as `truststoreFilePassword`.
+For normalized PKCS12 input, that same password protects the generated JKS. Do
+not store the password as the truststore secret value.
 
 ### Output and size checks
 
 After verification, the page reports:
 
-- SHA-256 of the original JKS bytes.
+- SHA-256 of the JKS bytes that will be stored (original for native JKS,
+  normalized for PKCS12 input).
 - Number of trusted entries.
 - Raw JKS size.
 - Canonical base64 size.
@@ -81,16 +89,19 @@ or dots in the secret name.
 Do not paste the JKS password as the secret value. Keep it in the connector or
 runtime secure property named `truststoreFilePassword`.
 
-### Azure CLI (recommended)
+### Azure CLI (native JKS only)
 
-The safer path is to let Azure CLI read and base64-encode the original JKS:
+For a file confirmed by the utility as native JKS, the safer path is to let
+Azure CLI read and base64-encode it:
 
 ```bash
 az keyvault secret set --vault-name <vault> --name <secret> --file <file.jks> --encoding base64 --content-type application/x-java-keystore
 ```
 
 Azure CLI performs the base64 encoding and adds the `file-encoding=base64` tag
-automatically. Portal users must add that tag manually.
+automatically. Portal users must add that tag manually. Do not run this command
+against a `.jks` file that the utility identified as PKCS12: use the generated
+base64 with the Portal method so AKV receives the normalized JKS.
 
 ## Connector behavior
 
@@ -98,7 +109,8 @@ At Mule application initialization, the connector:
 
 1. Retrieves the AKV Secret.
 2. Validates the content type and `file-encoding=base64` tag.
-3. Decodes the value back to the byte-identical original JKS.
+3. Decodes the value back to the stored JKS (byte-identical to native JKS input,
+   or the deterministic normalized JKS for PKCS12 input).
 4. Verifies that it is a non-empty certificate-only JKS.
 5. Writes it atomically to the configured local path.
 
@@ -110,7 +122,9 @@ reload; there is no live hot reload.
 ## Security
 
 - JKS integrity is verified before base64 is exposed.
-- Private-key entries are rejected in the truststore tab.
+- PKCS12 MAC integrity is verified before normalization.
+- Private-key entries and key bags are rejected in the truststore tab, including
+  orphan key bags with no matching certificate.
 - P12/PFX MAC validation remains enabled in the certificate tab.
 - node-forge `1.3.1` is vendored locally.
 - Content Security Policy disables external scripts and network connections.
@@ -131,12 +145,14 @@ npm test
 ```
 
 Coverage includes PFX regression behavior, JKS password/integrity validation,
-private-key rejection, original-byte preservation, base64 round trips, 25 KiB
-boundaries, ARIA tab separation, AKV Portal fields, CLI instructions, CSP, and
-Java `keytool` interoperability.
+cert-only PKCS12 normalization, private-key rejection, original-byte
+preservation, base64 round trips, 25 KiB boundaries, ARIA tab separation, AKV
+Portal fields, CLI instructions, CSP, and Java `keytool` interoperability.
 
 ## Limitations
 
-- The truststore tab accepts `.jks` only.
-- The JKS must already contain only `TrustedCertEntry` records.
+- The truststore tab accepts `.jks` filenames only; their content may be native
+  JKS or PKCS12.
+- Inputs must contain trusted certificates only. Any private-key material is
+  blocked and should use the Certificate / PFX workflow instead.
 - Encoded values at or above 25 KiB cannot be stored in one AKV Secret.

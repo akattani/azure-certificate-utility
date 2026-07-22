@@ -64,7 +64,7 @@ test("Store in Azure Key Vault panel matches Portal, CLI, and rotation requireme
   assert.match(html, /Upload options[\s\S]*<code>Manual<\/code>/);
   assert.match(html, /&lt;app&gt;-&lt;system&gt;-truststore/);
   assert.match(html, /Use 1–127 letters, digits, or hyphens only—no extension or dots/);
-  assert.match(html, /Secret value[\s\S]*generated base64 of the entire original JKS/);
+  assert.match(html, /Secret value[\s\S]*generated base64 of the verified or normalized JKS/);
   assert.match(html, /application\/x-java-keystore/);
   assert.match(html, /Enabled[\s\S]*<code>Yes<\/code>/);
   assert.match(html, /file-encoding[\s\S]*base64/);

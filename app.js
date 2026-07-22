@@ -2,8 +2,9 @@
  * Azure Certificate Utility.
  *
  * Tab 1 preserves the existing JKS / P12 / PFX -> PFX converter.
- * Tab 2 verifies an existing certificate-only JKS and base64-encodes its
- * original bytes for storage as an Azure Key Vault secret.
+ * Tab 2 verifies certificate-only trust material. Native JKS bytes are
+ * preserved; PKCS12 content uploaded with a .jks filename is normalized to
+ * certificate-only JKS before Azure Key Vault base64 preparation.
  */
 (function () {
   "use strict";
@@ -798,30 +799,101 @@
     return parsed;
   }
 
-  async function prepareExistingTruststore(value, password) {
-    var originalBytes = value instanceof Uint8Array
-      ? new Uint8Array(value)
+  function parseCertificateOnlyP12(value, password) {
+    var bytes = value instanceof Uint8Array
+      ? value
       : new Uint8Array(value);
-  var inputFormat = detectFormat(originalBytes);
-  if (inputFormat !== "jks") {
-    if (inputFormat === "p12") {
+    var p12;
+    try {
+      p12 = forge.pkcs12.pkcs12FromAsn1(
+        forge.asn1.fromDer(forge.util.createBuffer(u8s(bytes))),
+        true,
+        password || ""
+      );
+    } catch (error) {
+      var message = (error && error.message) || String(error);
+      if (/MAC could not be verified|invalid password/i.test(message)) {
+        throw new Error("Wrong password for the PKCS12 truststore");
+      }
+      throw new Error("Failed to parse PKCS12 truststore: " + message);
+    }
+
+    var privateAliases = [];
+    var candidates = [];
+    var certificateIndex = 0;
+    p12.safeContents.forEach(function (safeContents) {
+      safeContents.safeBags.forEach(function (bag) {
+        var friendlyNames = bag.attributes && bag.attributes.friendlyName;
+        var alias = friendlyNames && friendlyNames.length
+          ? String(friendlyNames[0])
+          : "certificate";
+        if (
+          bag.type === forge.pki.oids.pkcs8ShroudedKeyBag ||
+          bag.type === forge.pki.oids.keyBag
+        ) {
+          privateAliases.push(alias);
+          return;
+        }
+        if (bag.type !== forge.pki.oids.certBag || !bag.cert) return;
+        certificateIndex++;
+        candidates.push({
+          alias: alias,
+          certificate: forgeCertToDer(bag.cert),
+          sourceId: "pkcs12-cert-" + certificateIndex
+        });
+      });
+    });
+
+    if (privateAliases.length) {
       throw new Error(
-        "The selected file is PKCS12/PFX data (ASN.1 DER), not a binary JKS. " +
-        "Use the Certificate / PFX tab for PKCS12/PFX files."
+        "Private key material is not allowed in an AKV truststore (" +
+        privateAliases.join(", ") +
+        "). Use the Certificate / PFX tab for identity material."
       );
     }
-    throw new Error(
-      "The selected file is not a binary JKS (missing FE ED FE ED header). " +
-      "Truststore accepts existing .jks files only."
-    );
+    if (!candidates.length) {
+      throw new Error("The PKCS12 truststore contains no trusted certificates.");
+    }
+    return candidates;
   }
-    var parsed = await Jks.parse(originalBytes, {
-      password: password,
-      verifyIntegrity: true
-    });
-    validateCertificateOnlyJks(parsed);
-    var metrics = await Jks.describeTruststore(originalBytes);
-    var base64 = Jks.createBase64Artifacts(originalBytes);
+
+  async function prepareExistingTruststore(value, password) {
+    var sourceBytes = value instanceof Uint8Array
+      ? new Uint8Array(value)
+      : new Uint8Array(value);
+    var inputFormat = detectFormat(sourceBytes);
+    var truststoreBytes;
+    var parsed;
+    var normalized = false;
+    var duplicatesRemoved = 0;
+
+    if (inputFormat === "jks") {
+      truststoreBytes = sourceBytes;
+      parsed = await Jks.parse(truststoreBytes, {
+        password: password,
+        verifyIntegrity: true
+      });
+      validateCertificateOnlyJks(parsed);
+    } else if (inputFormat === "p12") {
+      var candidates = parseCertificateOnlyP12(sourceBytes, password);
+      var converted = await Jks.createTruststore(candidates, password);
+      truststoreBytes = converted.bytes;
+      normalized = true;
+      duplicatesRemoved = converted.duplicatesRemoved;
+      parsed = await Jks.parse(truststoreBytes, {
+        password: password,
+        verifyIntegrity: true
+      });
+      validateCertificateOnlyJks(parsed);
+    } else {
+      throw new Error(
+        "The selected file is neither a binary JKS nor PKCS12 data. " +
+        "Truststore accepts .jks uploads containing either supported format."
+      );
+    }
+
+    var metrics = await Jks.describeTruststore(truststoreBytes);
+    var base64 = Jks.createBase64Artifacts(truststoreBytes);
     if (
       base64.canonicalSize !== metrics.base64Characters ||
       base64.azureCliWrappedSize !== metrics.projectedEncodedSize
@@ -829,7 +901,11 @@
       throw new Error("Internal base64 size projection did not match the actual encoding.");
     }
     return {
-      originalBytes: originalBytes,
+      originalBytes: sourceBytes,
+      truststoreBytes: truststoreBytes,
+      inputFormat: inputFormat,
+      normalized: normalized,
+      duplicatesRemoved: duplicatesRemoved,
       parsed: parsed,
       metrics: metrics,
       canonicalBase64: base64.canonical,
@@ -917,7 +993,7 @@
       }
 
       truststoreArtifact = {
-        originalBytes: prepared.originalBytes,
+        truststoreBytes: prepared.truststoreBytes,
         canonicalBase64: prepared.canonicalBase64,
         azureCliWrappedBase64: prepared.azureCliWrappedBase64,
         downloadName: base64DownloadName(file.name)
@@ -925,9 +1001,16 @@
       var warning = metrics.nearEncodedLimit;
       showTrustResult(
         warning ? "warning" : "success",
-        warning ? "Verified — encoded size warning" : "Verified certificate-only JKS",
-        "The base64 value represents the entire original JKS byte-for-byte. " +
-        "No keystore conversion or rebuild occurred." +
+        warning
+          ? "Verified — encoded size warning"
+          : prepared.normalized
+            ? "Normalized certificate-only PKCS12 to JKS"
+            : "Verified certificate-only JKS",
+        (prepared.normalized
+          ? "The uploaded .jks file contained PKCS12 data. Its trusted certificates " +
+            "were normalized to a certificate-only JKS using the entered password."
+          : "The base64 value represents the entire original JKS byte-for-byte. " +
+            "No keystore conversion or rebuild occurred.") +
         (warning ? " The encoded value is at or above the 90% warning threshold." : "")
       );
       addTruststoreMetrics(metrics, prepared.parsed.entries.length);
@@ -935,10 +1018,10 @@
       trustById.artifacts.classList.remove("hidden");
     } catch (error) {
       var message = (error && error.message) || String(error);
-      if (/integrity check failed|wrong password/i.test(message)) {
+      if (/JKS integrity check failed/i.test(message)) {
         message = "JKS integrity verification failed. The password is wrong or the JKS was tampered with/corrupted.";
       }
-      showTrustResult("error", "JKS validation failed", message);
+      showTrustResult("error", "Truststore validation failed", message);
     } finally {
       trustById.prepare.disabled = false;
       trustById.prepare.textContent = "Verify & Prepare Base64";

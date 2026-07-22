@@ -117,6 +117,18 @@ function certificateDer(certificate) {
   ));
 }
 
+function pkcs12Bytes(privateKey, certificates, password, options) {
+  const p12 = forge.pkcs12.toPkcs12Asn1(
+    privateKey,
+    certificates,
+    password,
+    options
+  );
+  return new Uint8Array(forge.util.binary.raw.decode(
+    forge.asn1.toDer(p12).getBytes()
+  ));
+}
+
 test("format sniffing distinguishes JKS, PKCS12, and unsupported bytes", () => {
   assert.equal(app.detectFormat(new Uint8Array([0xFE, 0xED, 0xFE, 0xED])), "jks");
   assert.equal(app.detectFormat(new Uint8Array([0x30, 0x82, 0x01, 0x00])), "p12");
@@ -153,7 +165,7 @@ test("synthetic PKCS12 parsing preserves the friendly-name alias", () => {
   assert.equal(parsed.entries["fixture-alias"].certsDer.length, 1);
 });
 
-test("JKS-only preparation rejects PKCS12 files with a clear message", async () => {
+test("truststore preparation rejects PKCS12 files containing private keys", async () => {
   const keyPair = forge.pki.rsa.generateKeyPair({ bits: 1024, workers: 0 });
   const certificate = createCertificate(
     "mislabelled-keystore.example.test",
@@ -162,7 +174,7 @@ test("JKS-only preparation rejects PKCS12 files with a clear message", async () 
     null,
     false
   );
-  const p12 = forge.pkcs12.toPkcs12Asn1(
+  const bytes = pkcs12Bytes(
     keyPair.privateKey,
     [certificate],
     "source-password",
@@ -172,13 +184,95 @@ test("JKS-only preparation rejects PKCS12 files with a clear message", async () 
       generateLocalKeyId: true
     }
   );
-  const bytes = new Uint8Array(forge.util.binary.raw.decode(
-    forge.asn1.toDer(p12).getBytes()
-  ));
 
   await assert.rejects(
-    app.prepareExistingTruststore(bytes, "any-password"),
-    /PKCS12\/PFX data.*not a binary JKS/
+    app.prepareExistingTruststore(bytes, "source-password"),
+    /Private key material is not allowed.*Certificate \/ PFX tab/
+  );
+});
+
+test("cert-only PKCS12 content is normalized to a certificate-only JKS", async () => {
+  const firstKeyPair = forge.pki.rsa.generateKeyPair({ bits: 1024, workers: 0 });
+  const secondKeyPair = forge.pki.rsa.generateKeyPair({ bits: 1024, workers: 0 });
+  const firstCertificate = createCertificate(
+    "first-trusted.example.test",
+    firstKeyPair,
+    null,
+    null,
+    true
+  );
+  const secondCertificate = createCertificate(
+    "second-trusted.example.test",
+    secondKeyPair,
+    null,
+    null,
+    true
+  );
+  const sourceBytes = pkcs12Bytes(
+    null,
+    [firstCertificate, secondCertificate],
+    "source-password",
+    {
+      algorithm: "3des",
+      friendlyName: "trusted-certificates"
+    }
+  );
+
+  const prepared = await app.prepareExistingTruststore(
+    sourceBytes,
+    "source-password"
+  );
+  const decoded = new Uint8Array(Buffer.from(
+    prepared.canonicalBase64,
+    "base64"
+  ));
+
+  assert.equal(prepared.inputFormat, "p12");
+  assert.equal(prepared.normalized, true);
+  assert.deepEqual(prepared.originalBytes, sourceBytes);
+  assert.deepEqual(decoded, prepared.truststoreBytes);
+  assert.notDeepEqual(prepared.truststoreBytes, sourceBytes);
+  assert.equal(app.detectFormat(prepared.truststoreBytes), "jks");
+  assert.ok(prepared.parsed.entries.length >= 1);
+  assert.ok(prepared.parsed.entries.every(
+    (entry) => entry.type === "TrustedCertEntry"
+  ));
+  const verified = await Jks.parse(prepared.truststoreBytes, {
+    password: "source-password",
+    verifyIntegrity: true
+  });
+  assert.equal(verified.integrityVerified, true);
+});
+
+test("PKCS12 truststore normalization rejects wrong passwords", async () => {
+  const keyPair = forge.pki.rsa.generateKeyPair({ bits: 1024, workers: 0 });
+  const certificate = createCertificate(
+    "password-protected.example.test",
+    keyPair,
+    null,
+    null,
+    true
+  );
+  const sourceBytes = pkcs12Bytes(
+    null,
+    [certificate],
+    "correct-password",
+    { friendlyName: "trusted-certificate" }
+  );
+
+  await assert.rejects(
+    app.prepareExistingTruststore(sourceBytes, "wrong-password"),
+    /Wrong password for the PKCS12 truststore/
+  );
+});
+
+test("truststore preparation rejects unknown binary content", async () => {
+  await assert.rejects(
+    app.prepareExistingTruststore(
+      new Uint8Array([0x01, 0x02, 0x03, 0x04]),
+      "password"
+    ),
+    /neither a binary JKS nor PKCS12 data/
   );
 });
 
@@ -202,6 +296,9 @@ test("cert-only JKS preparation preserves every original byte and base64 round-t
   );
 
   assert.deepEqual(prepared.originalBytes, original.bytes);
+  assert.deepEqual(prepared.truststoreBytes, original.bytes);
+  assert.equal(prepared.inputFormat, "jks");
+  assert.equal(prepared.normalized, false);
   assert.deepEqual(
     new Uint8Array(Buffer.from(prepared.canonicalBase64, "base64")),
     original.bytes
